@@ -65,7 +65,7 @@ NAMES = {"eu-south-2": "Spain", "eu-central-1": "Frankfurt", "eu-west-1": "Irela
          "eu-west-3": "Paris", "eu-north-1": "Stockholm", "eu-south-1": "Milan",
          "eu-west-2": "London", "eu-central-2": "Zurich",
          "ca-central-1": "Canada", "us-east-1": "USA East", "us-east-2": "USA Ohio", "us-west-2": "USA West",
-         "ap-south-1": "Mumbai (India)", "us-west-1": "USA California", "ap-southeast-1": "Singapore", "ap-southeast-2": "Sydney", "ap-northeast-1": "Tokyo", "ap-northeast-2": "Seoul", "ap-northeast-3": "Osaka", "sa-east-1": "Sao Paulo"}
+         "ap-south-1": "Mumbai (India)", "us-west-1": "USA California", "ap-southeast-1": "Singapore", "ap-southeast-2": "Sydney", "ap-northeast-1": "Tokyo", "ap-northeast-2": "Seoul", "ap-northeast-3": "Osaka", "sa-east-1": "Sao Paulo", "verda": "Verda Cloud"}
 AMI_PARAM = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 TOKEN_DAYS = 60
 
@@ -199,7 +199,30 @@ def servers_in(reg):
         return []
 
 
+_verda_sweep = [0]
+
+
+def verda_found():
+    """Verda servers in the same shape as the AWS ones: [("verda", inst)]"""
+    try:
+        import verda
+        if not verda.configured():
+            return []
+        if time.time() - _verda_sweep[0] > 300:
+            _verda_sweep[0] = time.time()
+            try:
+                verda.sweep(TAG)                 # safety: delete servers that outlived their time
+            except Exception:
+                pass
+        return [("verda", verda.as_inst(v)) for v in verda.list_servers()]
+    except Exception as e:
+        print("verda list failed:", repr(e)[:150])
+        return []
+
+
 def find_servers(hint=None):
+    if hint == "verda":
+        return verda_found()
     if hint in REGIONS:
         found = servers_in(hint)
         if found:
@@ -207,6 +230,7 @@ def find_servers(hint=None):
     out = []
     for part in pmap(servers_in, enabled_regions()):
         out.extend(part)
+    out.extend(verda_found())
     return out
 
 
@@ -275,7 +299,7 @@ def describe_server(reg, inst):
         hours = 3
     return {
         "id": inst["InstanceId"], "region": reg, "place": place(reg), "type": itype,
-        "size": str(size).upper(), "speed": speedmenu.speed_of(size) or SIZES.get(size, (0, 0, ""))[2],
+        "size": str(size).upper(), "speed": speedmenu.speed_of(size) or SIZES.get(size, (0, 0, ""))[2] or ("~450 MN/s" if size == "vmax" else ""),
         "price": price, "elapsed": elapsed, "spent": round(price * elapsed / 3600.0, 3),
         "hours": hours, "ip": ip, "phase": phase, "idle": tags.get("idle", ""),
         "threads": (probe or {}).get("threads"), "build": (probe or {}).get("build", ""),
@@ -502,6 +526,12 @@ def api_prices(q):
         pricehist.annotate(levels, pricehist._load(_bk()))
     except Exception as e:
         print("price history skipped:", repr(e)[:120])
+    try:
+        vr = verda_row()
+        if vr:
+            levels.append(dict(vr))
+    except Exception as e:
+        print("verda row skipped:", repr(e)[:120])
     return {"levels": levels, "age": int(time.time() - b["time"]), "refreshing": bool(refreshing)}
 
 
@@ -597,7 +627,7 @@ def cluster_keys(ec2):
 
 def api_start(body):
     key = str(body.get("size", "")).lower()
-    if key not in speedmenu.BY_KEY and key != "tournament":
+    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax"):
         raise UserError("Unknown size.")
     try:
         hours = max(1, min(8, int(body.get("hours", 3))))
@@ -611,6 +641,8 @@ def api_start(body):
     if existing:
         return {"started": False, "message": "A server is already running. Press STOP first to change size.",
                 "servers": [describe_server(*x) for x in existing if not is_peer(x[1])]}
+    if key == "vmax":
+        return start_verda(hours, idle_min)
     regs = enabled_regions()
     # a server that was just stopped still counts against the AWS limit for about 1 minute
     def deleting(reg):
@@ -783,11 +815,22 @@ def job_startsrv(job, left, tick):
     from concurrent.futures import ThreadPoolExecutor as TPE
     st, body = job["st"], job["body"]
     key = str(body.get("size", "")).lower()
-    if key not in speedmenu.BY_KEY and key != "tournament":
+    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax"):
         job["result"] = {"started": False, "message": "Unknown size."}
         return True
     hours = max(1, min(8, int(body.get("hours", 3) or 3)))
     idle_min = max(0, min(240, int(body.get("idle", 20) or 20)))
+    if key == "vmax":
+        try:
+            if [x for x in find_servers() if not is_peer(x[1])]:
+                job["result"] = {"started": False, "message": "A server is already running. Press STOP first to change size."}
+            else:
+                job["result"] = start_verda(hours, idle_min)
+        except UserError as e:
+            job["result"] = {"started": False, "message": str(e).replace("BUSY:", ""), "level": key}
+        except Exception as e:
+            job["result"] = {"started": False, "message": "Verda error: %s" % str(e)[:150], "level": key}
+        return True
     try:
         budget = max(0.2, min(30.0, float(body.get("wait", 10) or 10))) * 60
     except (TypeError, ValueError):
@@ -991,10 +1034,69 @@ def api_quota_ask(_body):
     return {"result": out}
 
 
+_vrow = {"t": 0, "v": None}
+
+
+def verda_row():
+    """The menu line for the big Verda machine (None when Verda is not connected)."""
+    import verda
+    if not verda.configured():
+        return None
+    if time.time() - _vrow["t"] > 600:
+        _vrow["t"] = time.time()
+        row = {"key": "vmax", "name": "VERDA 360", "speed": "~450 MN/s", "limit": verda_max_price(), "count": 1,
+               "now": None, "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": 1.73,
+               "place": "Verda Cloud", "region": "verda", "score": 5}
+        try:
+            big = max(verda.cpu_types(), key=lambda t: t["vcpu"])
+            if big["spot"]:
+                row["price"] = round(big["spot"], 2)
+            row["name"] = "VERDA %d" % big["vcpu"]
+        except Exception:
+            pass
+        _vrow["v"] = row
+    return _vrow["v"]
+
+
+def verda_max_price():
+    try:
+        return float(os.environ.get("VERDA_MAX_PRICE", "5"))
+    except ValueError:
+        return 5.0
+
+
+def start_verda(hours, idle_min):
+    """VERDA: the biggest CPU machine (about 360 cores). Spot first; on-demand only under the price limit."""
+    import verda
+    if not verda.configured():
+        raise UserError("Verda is not connected yet (the two keys are missing in the Lambda).")
+    token = secrets.token_hex(16)
+    try:
+        r = verda.start(hours, idle_min, token, verda_max_price(), TAG)
+    except verda.VerdaError as e:
+        if e.status == 429:
+            raise UserError("BUSY:Verda is still starting another server. Try again in a minute.")
+        if e.status in (401, 403):
+            raise UserError("Verda says the keys are wrong. Check the two Lambda variables.")
+        raise UserError("BUSY:Verda: %s" % e.msg)
+    if not r:
+        raise UserError("BUSY:Verda has no big server free under $%.2f/h right now." % verda_max_price())
+    note = "Verda %d cores, %s. Ready in about 4-6 minutes." % (r["vcpu"], "spot" if r["spot"] else "on-demand")
+    return {"started": True, "id": "verda:" + str(r["id"]), "region": "verda", "place": place("verda"), "type": r["type"],
+            "price": r["price"], "size": "VERDA %d" % r["vcpu"], "speed": "~%d MN/s (estimate)" % (r["vcpu"] * 1.2),
+            "chessbase_ok": False, "note": note}
+
+
 def api_stop(_body):
     found = find_servers()
     stopped = []
     for reg, inst in found:
+        if reg == "verda":
+            import verda
+            verda.delete(inst["InstanceId"].split(":", 1)[1])
+            _server_cache.pop(inst["InstanceId"], None)
+            stopped.append({"id": inst["InstanceId"], "place": place(reg)})
+            continue
         client("ec2", reg).terminate_instances(InstanceIds=[inst["InstanceId"]])
         stopped.append({"id": inst["InstanceId"], "place": place(reg)})
     return {"stopped": stopped}
@@ -1006,6 +1108,21 @@ def server_addr(iid, reg):
     c = _server_cache.get(iid)
     if c and time.time() - c[2] < 600:
         return c[0], c[1]
+    if reg == "verda" and str(iid).startswith("verda:"):
+        import verda
+        try:
+            v = verda.get_one(iid.split(":", 1)[1])
+        except Exception:
+            raise UserError("Server is not running.")
+        inst = verda.as_inst(v)
+        tags = {t["Key"]: t["Value"] for t in inst["Tags"]}
+        if tags.get("app") != TAG or inst["State"]["Name"] != "running":
+            raise UserError("Server is not running.")
+        ip, token = inst["PublicIpAddress"], tags.get("sfweb", "")
+        if not ip or not token:
+            raise UserError("Server is starting (no address yet).")
+        _server_cache[iid] = (ip, token, time.time())
+        return ip, token
     if reg not in REGIONS:
         raise UserError("Unknown place.")
     r = client("ec2", reg).describe_instances(InstanceIds=[iid])
