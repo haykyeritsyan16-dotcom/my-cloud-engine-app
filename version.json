@@ -1,5 +1,5 @@
 {
- "n": 263,
+ "n": 265,
  "files": {
   "accounts.py": "85721b36697fe3249fa08de4b0f83aff97db7d1c45ef26a5f25ad8552ac527ff",
   "alerts.py": "154749885952b61be75ebf732471e096ab9dbe274d7081cf3fd939adf8cbc486",
@@ -17,7 +17,7 @@
   "mine.py": "485f3bc01875ae652914f41313729d1a91b663c43b5f6b38ad62af0b6707e51c",
   "online.py": "fb9c51850afd5ee79f4dad3589676f59cd320a7942797e6bf1bd1f1ca6506d7a",
   "openbot.py": "a91ed3aa6f8037c76b2dc5f456645f446b0572b585d03e75f70a1e8133835ffe",
-  "phone_page.html": "76d104b0d6a4cb608d7b31875a7c0091fa221b08a288520d18ae1e8c31cdbf5b",
+  "phone_page.html": "7544b07666cbef41c239f704987f41b951025a88b8ada266fcfc52ee3e65f85f",
   "prepsheet.py": "922fbbdf7752a0dc3e864318e8ca9c31f330dccaf5117bc7a881df01b8df1dc5",
   "pricehist.py": "33e02c6de1ec7b61616c394b7ffec41a90b4bde464a100e046e4ae9c55f36477",
   "puz.py": "c6893557906c96da170744d35d4c0e2b8ff5fa42113dcb7bb6faad031c68a961",
