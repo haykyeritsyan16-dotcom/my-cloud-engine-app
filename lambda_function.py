@@ -1062,10 +1062,19 @@ def _open(url, accept, tok):
         return r.read().decode("utf-8", "replace")
 
 
+_cool = {}      # host -> time until which Lichess said "too many requests"
+
+
 def web_get(url, ttl, accept="application/json"):
     hit = _web_cache.get(url)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
+    _u = urllib.parse.urlparse(url)
+    host = _u.netloc + "/".join(_u.path.split("/")[:3])     # rest per endpoint: a busy cloud-eval must not block broadcasts
+    if _cool.get(host, 0) > time.time():
+        if hit:
+            return hit[1]       # resting after a 429: show the last good answer, do not ask again
+        raise UserError("Lichess says: too many requests. Please wait one minute.")
     tok = os.environ.get("LICHESS_TOKEN", "").strip() if _wants_token(url) else ""
     try:
         try:
@@ -1081,6 +1090,9 @@ def web_get(url, ttl, accept="application/json"):
         if e.code == 401:
             raise UserError("Lichess wants a (free) login token for this. Ask Claude how to add LICHESS_TOKEN.")
         if e.code == 429:
+            _cool[host] = time.time() + 65
+            if hit:
+                return hit[1]   # old data is better than an error
             raise UserError("Lichess says: too many requests. Please wait one minute.")
         if e.code == 404:
             raise UserError("Not found on Lichess.")
