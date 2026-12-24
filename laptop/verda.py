@@ -1,0 +1,381 @@
+"""Verda Cloud (verda.com) connection: big CPU servers for Stockfish, started from the phone app.
+Needs two Lambda environment variables: VERDA_CLIENT_ID and VERDA_CLIENT_SECRET (set by the owner)."""
+import os, re, json, time, secrets, datetime, urllib.request, urllib.error
+
+BASE = os.environ.get("VERDA_BASE", "https://api.verda.com/v1")
+PREFIX = "mce-"
+REG = "verda"                      # the "region" name the app uses for Verda servers
+_tok = {"v": None, "exp": 0}
+
+
+class VerdaError(Exception):
+    def __init__(self, status, msg):
+        Exception.__init__(self, "Verda %s: %s" % (status, msg))
+        self.status, self.msg = status, msg
+
+
+KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verda_keys.txt")   # laptop: line 1 = client id, line 2 = secret
+
+
+def _read_lines():
+    try:
+        raw = open(KEYS_FILE, "rb").read()
+    except Exception:
+        return None
+    for enc in ("utf-8-sig", "utf-16", "cp1252"):
+        try:
+            text = raw.decode(enc)
+            break
+        except Exception:
+            text = None
+    if text is None:
+        return []
+    return [l.strip().strip('"').strip() for l in text.replace("\x00", "").splitlines() if l.strip()]
+
+
+def creds():
+    """(client_id, client_secret) from the environment (Lambda) or from verda_keys.txt (laptop); None if missing."""
+    i, sec = os.environ.get("VERDA_CLIENT_ID", ""), os.environ.get("VERDA_CLIENT_SECRET", "")
+    if i and sec:
+        return i.strip(), sec.strip()
+    lines = _read_lines()
+    if lines and len(lines) >= 2 and lines[0] and lines[1] and "echo is" not in lines[1].lower() and "echo is" not in lines[0].lower():
+        return lines[0], lines[1]
+    return None
+
+
+def diagnose():
+    """Plain text about verda_keys.txt WITHOUT the secret values."""
+    names = []
+    try:
+        names = [n for n in os.listdir(os.path.dirname(KEYS_FILE)) if n.lower().startswith("verda_keys")]
+    except Exception:
+        pass
+    lines = _read_lines()
+    if lines is None:
+        return "The app looks for:\n%s\nFiles named verda_keys* in that folder: %s\nThe file could not be read." % (KEYS_FILE, names or "none")
+    return ("The app looks for:\n%s\nFiles named verda_keys* there: %s\nLines with text: %d (line lengths: %s)\n"
+            "Expected: 2 lines (ID, then secret)." % (KEYS_FILE, names or "none", len(lines), [len(l) for l in lines]))
+
+
+def configured():
+    return creds() is not None
+
+
+def _http(method, path, body=None, token=None, timeout=15):
+    data = json.dumps(body).encode() if body is not None else None
+    h = {"Content-Type": "application/json", "User-Agent": "mce"}
+    if token:
+        h["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(raw)
+            msg = j.get("message") or j.get("code") or raw
+        except Exception:
+            msg = raw
+        raise VerdaError(e.code, str(msg)[:200])
+    except Exception as e:
+        raise VerdaError(0, str(e)[:200])
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return raw.strip().strip('"')
+
+
+def get_token():
+    if _tok["v"] and time.time() < _tok["exp"] - 60:
+        return _tok["v"]
+    if not configured():
+        raise VerdaError(0, "VERDA_CLIENT_ID / VERDA_CLIENT_SECRET are not set in the Lambda")
+    cid, csec = creds()
+    r = _http("POST", "/oauth2/token", {"grant_type": "client_credentials", "client_id": cid, "client_secret": csec})
+    _tok["v"] = r["access_token"]
+    _tok["exp"] = time.time() + float(r.get("expires_in", 3600))
+    return _tok["v"]
+
+
+def api(method, path, body=None, timeout=15):
+    return _http(method, path, body, get_token(), timeout)
+
+
+# ------------------------------------------------------------------ what can be rented
+
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def cpu_types():
+    """Big CPU machines from the public price list: [{type, vcpu, spot, ond, loc:{code:(spot, ond)}}]"""
+    out = []
+    for t in _http("GET", "/instance-types") or []:
+        name = str(t.get("instance_type", ""))
+        if not name.upper().startswith("CPU"):
+            continue
+        m = re.search(r"(\d+)V", name.upper())
+        if not m:
+            continue
+        loc = {}
+        for lp in t.get("location_prices") or []:
+            loc[lp.get("location_code")] = (_f(lp.get("spot_price")), _f(lp.get("price_per_hour")))
+        out.append({"type": name, "vcpu": int(m.group(1)), "spot": _f(t.get("spot_price")),
+                    "ond": _f(t.get("price_per_hour")), "loc": loc})
+    return out
+
+
+def availability(spot):
+    """{type: [location codes with free capacity right now]}"""
+    res = {}
+    try:
+        r = api("GET", "/instance-availability?is_spot=%s" % ("true" if spot else "false"))
+    except VerdaError:
+        return None
+    for row in r or []:
+        for t in row.get("availabilities") or []:
+            res.setdefault(t, []).append(row.get("location_code"))
+    return res
+
+
+def offers(max_price, min_vcpu=64):
+    """Machines we may start now, biggest first. Each: dict(type, vcpu, loc, spot, price).
+    Spot first (cheap); on-demand only if the price is under max_price."""
+    types = [t for t in cpu_types() if t["vcpu"] >= min_vcpu]
+    out = []
+    for spot in (True, False):
+        av = availability(spot)
+        for t in types:
+            locs = (av or {}).get(t["type"]) or []
+            if av is None:
+                locs = list(t["loc"].keys()) or [None]       # no answer: try the listed places
+            for lc in locs:
+                sp, od = t["loc"].get(lc, (t["spot"], t["ond"]))
+                price = sp if spot else od
+                if not price or price > max_price:
+                    continue
+                out.append({"type": t["type"], "vcpu": t["vcpu"], "loc": lc, "spot": spot, "price": price})
+    # biggest machine first; for the same machine: spot before on-demand, cheapest first
+    out.sort(key=lambda o: (-o["vcpu"], not o["spot"], o["price"]))
+    return out
+
+
+def pick_image(itype):
+    r = api("GET", "/images?instance_type=%s" % itype) or []
+    best, score = None, -1
+    for im in r:
+        name = (str(im.get("image_type", "")) + " " + str(im.get("name", ""))).lower()
+        if "ubuntu" not in name:
+            continue
+        s = 1
+        if "24.04" in name:
+            s += 4
+        elif "22.04" in name:
+            s += 3
+        for bad in ("cuda", "docker", "jupyter", "pytorch", "kubernetes", "rocm"):
+            if bad in name:
+                s -= 10
+        if s > score:
+            best, score = im.get("image_type") or im.get("id"), s
+    return best or "ubuntu-24.04"
+
+
+# ------------------------------------------------------------------ the server's start-up script
+
+def startup_script(hours, token, idle_min, cred):
+    """Plain bash version of the AWS cloud-config. 'cred' = (client_id, client_secret) so the server can DELETE itself
+    (on Verda 'shutdown' keeps billing; only delete stops it)."""
+    import server_setup as S
+    die = DIE_SCRIPT
+    idle = S.SF_IDLE.replace('subprocess.call(["shutdown", "-h", "now"])', 'subprocess.call(["/usr/local/bin/sf-die"])')
+    files = [("/usr/local/bin/sf-remote", "755", S.SF_REMOTE), ("/usr/local/bin/sf-idle", "755", idle),
+             ("/etc/sf-idle-minutes", "644", str(int(idle_min or 0))),
+             ("/etc/systemd/system/sf-idle.service", "644", S.SF_IDLE_SERVICE),
+             ("/usr/local/bin/sf-web", "755", S.SF_WEB), ("/etc/sf-web-token", "600", token),
+             ("/etc/systemd/system/sf-web.service", "644", S.SF_WEB_SERVICE),
+             ("/usr/local/bin/sf-tb-get", "755", S.TB_GET), ("/usr/local/bin/sf-die", "755", die),
+             ("/etc/sf-verda", "600", json.dumps({"id": cred[0], "secret": cred[1], "base": BASE}))]
+    out = ["#!/bin/bash", "rm -f /var/tmp/ready /var/tmp/progress /var/tmp/built /var/tmp/sfweb_active"]
+    for i, (path, mode, content) in enumerate(files):
+        eof = "MCE_EOF_%d_%s" % (i, secrets.token_hex(4))
+        out.append("mkdir -p $(dirname %s); cat > %s <<'%s'\n%s\n%s\nchmod %s %s" % (
+            path, path, eof, content.rstrip("\n"), eof, mode, path))
+    out.append("systemd-run --unit=sf-life --on-active=%dm /usr/local/bin/sf-die" % (hours * 60))
+    out.append("echo 'server is on, installing the engine...' > /var/tmp/progress")
+    out.append("systemctl daemon-reload && systemctl enable --now sf-idle sf-web")
+    eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
+    out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
+    out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
+    out.append("touch /var/tmp/ready")
+    text = "\n".join(out) + "\n"
+    if len(text) > 64000:
+        raise VerdaError(0, "start-up script too long")
+    return text
+
+
+DIE_SCRIPT = r'''#!/usr/bin/env python3
+# delete THIS server on Verda (stops the billing). Fallback: shutdown.
+import json, subprocess, socket, urllib.request
+try:
+    c = json.load(open("/etc/sf-verda"))
+    def call(method, path, body=None, tok=None):
+        h = {"Content-Type": "application/json", "User-Agent": "mce"}
+        if tok:
+            h["Authorization"] = "Bearer " + tok
+        r = urllib.request.Request(c["base"] + path, data=json.dumps(body).encode() if body is not None else None, method=method, headers=h)
+        raw = urllib.request.urlopen(r, timeout=20).read().decode()
+        return json.loads(raw) if raw.strip() else None
+    tok = call("POST", "/oauth2/token", {"grant_type": "client_credentials", "client_id": c["id"], "client_secret": c["secret"]})["access_token"]
+    me = socket.gethostname()
+    for v in call("GET", "/instances", None, tok) or []:
+        if v.get("hostname") == me:
+            call("PUT", "/instances", {"action": "delete", "id": v["id"]}, tok)
+except Exception:
+    pass
+subprocess.call(["shutdown", "-h", "now"])
+'''
+
+
+# ------------------------------------------------------------------ start / list / stop
+
+def _tags(d):
+    return [{"key": k, "value": str(v)} for k, v in d.items()]
+
+
+def ensure_ssh_key(pub, name="mce-laptop"):
+    """Make sure this public key is registered on Verda; returns its id."""
+    pub = pub.strip()
+    for k in api("GET", "/ssh-keys") or []:
+        if str(k.get("key", "")).strip().split(" ")[:2] == pub.split(" ")[:2]:
+            return k.get("id")
+    r = api("POST", "/ssh-keys", {"name": name, "key": pub})
+    return r if isinstance(r, str) else (r or {}).get("id")
+
+
+def wait_ip(vid, timeout=240, cancel=lambda: False):
+    """Wait until the server is running and has an address. Returns the instance dict or None."""
+    t0 = time.time()
+    while time.time() - t0 < timeout and not cancel():
+        try:
+            v = get_one(vid)
+            if v and str(v.get("status", "")).lower() == "running" and v.get("ip"):
+                return v
+            if v and str(v.get("status", "")).lower() in ("error", "no_capacity", "installation_failed", "discontinued", "offline"):
+                return None
+        except VerdaError:
+            pass
+        time.sleep(5)
+    return None
+
+
+def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35, ssh_key_ids=None):
+    """Try the offers one after the other. Returns the new server (app shape) or raises VerdaError/None."""
+    t0 = time.time()
+    last = None
+    seen = set()
+    for o in offers(max_price, min_vcpu):
+        if time.time() - t0 > budget:
+            break
+        key = (o["type"], o["loc"], o["spot"])
+        if key in seen:
+            continue
+        seen.add(key)
+        host = PREFIX + secrets.token_hex(3)
+        body = {"hostname": host, "description": "My Cloud Engine", "instance_type": o["type"],
+                "image": pick_image(o["type"]), "is_spot": o["spot"],
+                "contract": "SPOT" if o["spot"] else "PAY_AS_YOU_GO",
+                "startup_script": startup_script(hours, web_token, idle_min,
+                                                 creds()),
+                "tags": _tags({"app": app_tag, "sfweb": web_token, "size": "vmax", "price": "%.4f" % o["price"],
+                               "hours": hours, "idle": idle_min, "from": int(time.time()),
+                               "until": int(time.time()) + hours * 3600})}
+        if ssh_key_ids:
+            body["ssh_key_ids"] = list(ssh_key_ids)
+        if o["loc"]:
+            body["location_code"] = o["loc"]
+        try:
+            r = api("POST", "/instances", body, timeout=25)
+        except VerdaError as e:
+            last = e
+            if e.status == 429:
+                raise
+            continue
+        iid = r if isinstance(r, str) else (r or {}).get("id")
+        return {"id": iid, "hostname": host, "type": o["type"], "vcpu": o["vcpu"], "loc": o["loc"],
+                "spot": o["spot"], "price": o["price"]}
+    if last:
+        raise last
+    return None
+
+
+def list_servers():
+    """Our running / starting servers (raw Verda dicts)."""
+    out = []
+    for v in api("GET", "/instances") or []:
+        if str(v.get("hostname", "")).startswith(PREFIX) and str(v.get("status", "")).lower() in (
+                "running", "provisioning", "ordered", "pending", "creating", "starting", "new"):
+            out.append(v)
+    return out
+
+
+def _tagd(v):
+    t = v.get("tags") or []
+    if isinstance(t, dict):
+        return {k: str(x) for k, x in t.items()}
+    return {str(x.get("key")): str(x.get("value")) for x in t if isinstance(x, dict)}
+
+
+def as_inst(v):
+    """A Verda instance in the shape the AWS code expects (so describe_server etc. work unchanged)."""
+    tags = _tagd(v)
+    try:
+        t0 = float(tags.get("from") or 0)
+    except ValueError:
+        t0 = 0
+    if not t0:
+        try:
+            t0 = datetime.datetime.fromisoformat(str(v.get("created_at", "")).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            t0 = time.time()
+    st = str(v.get("status", "")).lower()
+    return {"InstanceId": "verda:" + str(v.get("id")), "InstanceType": str(v.get("instance_type", "")),
+            "Tags": [{"Key": k, "Value": x} for k, x in tags.items()],
+            "LaunchTime": datetime.datetime.fromtimestamp(t0, datetime.timezone.utc),
+            "PublicIpAddress": v.get("ip") or "", "State": {"Name": "running" if st == "running" else "pending"}}
+
+
+def get_one(vid):
+    return api("GET", "/instances/%s" % vid)
+
+
+def delete(vid):
+    api("PUT", "/instances", {"action": "delete", "id": vid})
+
+
+def sweep(app_tag):
+    """Safety: delete our servers that outlived their time (+10 min). Returns how many."""
+    n = 0
+    for v in api("GET", "/instances") or []:
+        if not str(v.get("hostname", "")).startswith(PREFIX):
+            continue
+        tags = _tagd(v)
+        if tags.get("app") != app_tag:
+            continue
+        try:
+            until = float(tags.get("until") or 0)
+        except ValueError:
+            until = 0
+        if until and time.time() > until + 600:
+            try:
+                delete(v["id"])
+                n += 1
+            except VerdaError:
+                pass
+    return n
