@@ -653,6 +653,16 @@ def user_data_text(hours, token=None, idle_min=20, cluster=None, leela=None):
     install = "  - [bash, -c, %s]\n" % json.dumps(install_script())
     files += _file("/usr/local/bin/sf-tb-get", "0755", TB_GET)
     install += "  - [bash, -c, 'systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get']\n"
+    if leela is None and not cluster:
+        # self-test (same as the Verda servers): fastest Stockfish build, NUMA setting and thread count (about 2 minutes)
+        try:
+            import verda as _v
+            files += _file("/usr/local/bin/sf-bench", "0755", _v.BENCH_SCRIPT)
+            files += _file("/usr/local/bin/sf-variants", "0755", _v.VARIANTS_SCRIPT)
+            install += ("  - [bash, -c, 'echo \"self-test: finding the fastest Stockfish setup (about 2 minutes)...\" > /var/tmp/progress']\n"
+                        "  - [bash, -c, 'timeout 120 /usr/local/bin/sf-variants; timeout 600 /usr/local/bin/sf-bench']\n")
+        except Exception:
+            pass
     if leela is not None:
         files += _file("/usr/local/bin/lc0-wrapper", "0755", LC0_WRAPPER)
         files += _file("/usr/local/bin/sf-leela-setup", "0755", LC0_SETUP % {
