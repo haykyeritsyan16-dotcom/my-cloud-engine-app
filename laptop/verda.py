@@ -297,8 +297,8 @@ VDIR=${VDIR:-/opt/sfv}
 N=$(nproc)
 [ -x "$SF0" ] || exit 0
 : > "$OUT"
-run() {   # run <binary> <threads> [numa policy]
-  local sf=$1 t=$2 pol=$3 inp="bench 4096 $2 $MT default movetime\nquit\n"
+run() {   # run <binary> <threads> [numa policy] [hash MB]
+  local sf=$1 t=$2 pol=$3 inp="bench ${4:-4096} $2 $MT default movetime\nquit\n"
   [ -n "$pol" ] && inp="setoption name NumaPolicy value $pol\n$inp"
   printf "$inp" | timeout 120 "$sf" 2>&1 | grep -i 'Nodes/second' | tr -dc '0-9\n' | head -1
 }
@@ -328,6 +328,12 @@ for T in $((N * 3 / 4)) $((N / 2)); do
   echo "$T threads: ${nps:-failed}" >> "$OUT"
   if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; BT=$T; fi
 done
+# 4) information only: does the big Hash (used for real analysis) slow the engine down?
+BIG=$(( $(free -m | awk '/^Mem:/{print $2}') / 2 )); [ "$BIG" -gt 131072 ] && BIG=131072
+if [ "$BIG" -gt 8192 ]; then
+  nps=$(run "$BSF" "$BT" "$BPOL" "$BIG")
+  echo "big Hash ($((BIG / 1024)) GB) at best settings: ${nps:-failed}  (small Hash: $best)" >> "$OUT"
+fi
 echo "best: $(basename $(dirname $BSF)) build, $BT threads, numa=${BPOL:-default}, $((best / 1000000)) MN/s" >> "$OUT"
 if [ -z "${NOWRITE:-}" ]; then
   echo "$BT" > /etc/sf-threads

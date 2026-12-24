@@ -1197,8 +1197,11 @@ class CloudEngineApp:
 
         for k, b in self.level_btns.items():
             b.config(state="disabled" if (busy or self.level_status.get(k) == "none") else "normal")
-        for b in getattr(self, "simple_btns", []):
-            b.config(state=state)
+        for b in list(getattr(self, "simple_btns", [])) + list(getattr(self, "best_btns", [])):
+            try:
+                b.config(state=state)
+            except Exception:
+                pass
         self.btn_start_tournament.config(state=state)
         self.btn_both.config(state=state)
         self.btn_best_leela.config(state=state)
@@ -1467,8 +1470,9 @@ class CloudEngineApp:
                  ("lc0", "🧠  LEELA", "#0f766e", "#115e59"),
                  ("both", "♟+🧠 BOTH", "#7c3aed", "#6d28d9")]
         self.simple_vars = {}
+        holder = tk.Frame(sp)            # the old 4 big buttons: still created (the code uses them) but never shown
         for c, (mode, title, bg, abg) in enumerate(specs):
-            f = tk.Frame(sp)
+            f = tk.Frame(holder)
             f.grid(row=0, column=c, sticky="nsew", padx=(0 if c == 0 else 3, 0 if c == 3 else 3))
             if mode == "verda":
                 b = tk.Menubutton(f, text=title, font=("Segoe UI", 14, "bold"), bg=bg, fg="#ffffff", activebackground=abg,
@@ -1489,19 +1493,23 @@ class CloudEngineApp:
             self.simple_vars[mode] = v
             tk.Label(f, textvariable=v, font=("Segoe UI", 9), fg="#334155", justify="left", anchor="w",
                      wraplength=160).pack(fill="x", pady=(3, 0))
-        opt = tk.Frame(sp)
+        tk.Label(sp, text="FREE SERVERS NOW  -  click one to start", font=("Segoe UI", 11, "bold"), fg="#0f172a",
+                 anchor="w").grid(row=0, column=0, columnspan=4, sticky="ew", pady=(2, 4))
         self.best_frame = tk.Frame(sp)
-        self.best_frame.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
-        for c in range(3):
-            self.best_frame.columnconfigure(c, weight=1, uniform="b")
+        self.best_frame.grid(row=1, column=0, columnspan=4, sticky="ew")
+        self.best_frame.columnconfigure(0, weight=1)
         self.best_btns = []
-        for c in range(3):
-            b = tk.Button(self.best_frame, text="checking...", font=("Segoe UI", 9, "bold"), bg="#f1f5f9", fg="#0f172a",
-                          activebackground="#e2e8f0", relief="groove", bd=2, pady=5, cursor="hand2", wraplength=200, justify="center",
-                          command=lambda: None)
-            b.grid(row=0, column=c, sticky="nsew", padx=(0 if c == 0 else 3, 0 if c == 2 else 3))
-            self.best_btns.append(b)
-        opt.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        tk.Label(sp, text="LEELA", font=("Segoe UI", 11, "bold"), fg="#0f172a", anchor="w").grid(
+            row=2, column=0, columnspan=4, sticky="ew", pady=(10, 4))
+        self.leela_btn = tk.Button(sp, text="checking...", font=("Consolas", 11, "bold"), anchor="w", bg="#ecfdf5", fg="#0f172a",
+                                   activebackground="#d1fae5", relief="groove", bd=2, padx=10, pady=6, cursor="hand2",
+                                   command=lambda: self.smart_start("lc0"))
+        self.leela_btn.grid(row=3, column=0, columnspan=4, sticky="ew")
+        self.simple_btns.append(self.leela_btn)
+        opt = tk.Frame(sp)
+        self.opt_frame = opt
+        opt.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        opt.grid_remove()                # shown only under "Advanced"
         tk.Label(opt, text="Slowest I accept:", font=("Segoe UI", 10, "bold"), fg="#334155").pack(side="left")
         saved = self.money.d.get("floor", "medium")
         cur = next((t for t, k in self.FLOORS if k == saved), self.FLOORS[0][0])
@@ -1516,7 +1524,7 @@ class CloudEngineApp:
                                                                     self.money.save()))
         kc.pack(side="left")
         row2 = tk.Frame(sp)
-        row2.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        row2.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(10, 0))
         self.adv_open = False
         self.adv_btn = tk.Button(row2, text="Advanced ▸   price list, exact server, DOUBLE, Leela brain", font=("Segoe UI", 9, "bold"),
                                  relief="groove", padx=8, pady=3, command=self.toggle_advanced)
@@ -1528,12 +1536,14 @@ class CloudEngineApp:
         self.adv_open = not self.adv_open
         if self.adv_open:
             self.adv_frame.pack(fill="x", before=self.log_header)
+            self.opt_frame.grid()
             self.adv_btn.config(text="Advanced ▾   (click to hide)")
             for en in getattr(self, "grids", {}):
                 self.grids[en]._dirty = True
             self.root.after(100, lambda: [self.regrid(en) for en in self.grids])
         else:
             self.adv_frame.pack_forget()
+            self.opt_frame.grid_remove()
             self.adv_btn.config(text="Advanced ▸   price list, exact server, DOUBLE, Leela brain")
 
     def floor_key(self):
@@ -1578,8 +1588,10 @@ class CloudEngineApp:
                 break
         if lc:
             self.simple_vars["lc0"].set("now: %s\n$%.2f/h  ✅" % (lc["name"].replace("🧠 ", ""), lc["price"]))
+            self.leela_btn.config(text="🧠 %-18s $%.2f/h   free now" % (lc["name"].replace("🧠 ", ""), lc["price"]), fg="#0f172a")
         else:
             self.simple_vars["lc0"].set("🔴 no Leela free under $%.2f/h now" % cap)
+            self.leela_btn.config(text="🧠 no Leela free under $%.2f/h right now" % cap, fg="#64748b")
         self.simple_vars["both"].set("Stockfish, then Leela\nChessBase: two engines")
 
     def smart_start(self, mode):
@@ -2167,24 +2179,23 @@ class CloudEngineApp:
             w.destroy()
         self.best_btns = []
         if not cands:
-            tk.Label(self.best_frame, text="No free server found right now (checking...)", fg="#64748b", font=("Segoe UI", 9)).grid(row=0, column=0)
+            tk.Label(self.best_frame, text="No free server found right now (checking...)", fg="#64748b", font=("Segoe UI", 10),
+                     anchor="w").grid(row=0, column=0, sticky="ew")
             return
         tags = {}
         tags[id(max(cands, key=lambda c: c[4]))] = "⚡ fastest"
         tags.setdefault(id(max(cands, key=lambda c: c[4] / c[3])), "💰 best value")
-        cols = 3
-        for c in range(cols):
-            self.best_frame.columnconfigure(c, weight=1, uniform="b")
-        for n, c in enumerate(cands[:9]):
+        for n, c in enumerate(cands[:10]):
             src, k, name, price, mns, est = c
             name = name.replace("🧠 ", "")
             tag = tags.get(id(c), "")
-            b = tk.Button(self.best_frame, text="%s\n$%.2f/h  %s%s kN/s%s" % (name, price, "~" if est else "", "{:,}".format(int(mns * 1000)), ("\n" + tag) if tag else ""),
-                          font=("Segoe UI", 9, "bold"), bg="#ecfdf5" if tag else "#f1f5f9", fg="#0f172a", activebackground="#d1fae5",
-                          relief="groove", bd=2, pady=4, cursor="hand2", justify="center",
+            speed = "%s%s kN/s" % ("~" if est else "", "{:,}".format(int(mns * 1000)))
+            b = tk.Button(self.best_frame, text="%-11s %17s %9s   %s" % (name, speed, "$%.2f/h" % price, tag),
+                          font=("Consolas", 11, "bold"), anchor="w", bg="#ecfdf5" if tag else "#f8fafc", fg="#0f172a",
+                          activebackground="#d1fae5", relief="groove", bd=2, padx=10, pady=4, cursor="hand2",
                           state="disabled" if self.is_busy else "normal",
                           command=(lambda k=k: self.start_verda_clicked(k)) if src == "verda" else (lambda k=k: self.start_server_clicked(k)))
-            b.grid(row=n // cols, column=n % cols, sticky="nsew", padx=2, pady=2)
+            b.grid(row=n, column=0, sticky="ew", pady=1)
             self.best_btns.append(b)
 
     def _paint_verda(self, rows, free):
