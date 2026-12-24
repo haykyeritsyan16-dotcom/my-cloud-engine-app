@@ -1458,27 +1458,38 @@ class CloudEngineApp:
     def build_simple_panel(self):
         sp = tk.Frame(self.main_tab)
         sp.pack(fill="x", pady=(0, 8))
-        for c in range(3):
+        for c in range(4):
             sp.columnconfigure(c, weight=1, uniform="s")
         self.simple_btns = []
         specs = [("sf", "♟  STOCKFISH", "#1d4ed8", "#1e40af"),
+                 ("verda", "🚀  VERDA  ▾", "#0e7490", "#155e75"),
                  ("lc0", "🧠  LEELA", "#0f766e", "#115e59"),
-                 ("both", "♟ + 🧠  BOTH", "#7c3aed", "#6d28d9")]
+                 ("both", "♟+🧠 BOTH", "#7c3aed", "#6d28d9")]
         self.simple_vars = {}
         for c, (mode, title, bg, abg) in enumerate(specs):
             f = tk.Frame(sp)
-            f.grid(row=0, column=c, sticky="nsew", padx=(0 if c == 0 else 4, 0 if c == 2 else 4))
-            b = tk.Button(f, text=title, font=("Segoe UI", 15, "bold"), bg=bg, fg="#ffffff", activebackground=abg,
-                          activeforeground="#ffffff", relief="raised", bd=3, pady=14, cursor="hand2",
-                          command=lambda m=mode: self.smart_start(m))
+            f.grid(row=0, column=c, sticky="nsew", padx=(0 if c == 0 else 3, 0 if c == 3 else 3))
+            if mode == "verda":
+                b = tk.Menubutton(f, text=title, font=("Segoe UI", 14, "bold"), bg=bg, fg="#ffffff", activebackground=abg,
+                                  activeforeground="#ffffff", relief="raised", bd=3, pady=14, cursor="hand2")
+                vm = tk.Menu(b, tearoff=0)
+                for k, label in (("vmax", "VERDA 360 - biggest (about 290-450 MN/s)"), ("vhalf", "VERDA 180 - big (about 250 MN/s)"),
+                                 ("vmid", "VERDA 120 - medium (about 100 MN/s)"), ("vsmall", "VERDA 64 - small (about 50 MN/s)")):
+                    vm.add_command(label=label, command=lambda k=k: self.start_verda_clicked(k))
+                b["menu"] = vm
+                self.btn_verda = b
+            else:
+                b = tk.Button(f, text=title, font=("Segoe UI", 14, "bold"), bg=bg, fg="#ffffff", activebackground=abg,
+                              activeforeground="#ffffff", relief="raised", bd=3, pady=14, cursor="hand2",
+                              command=lambda m=mode: self.smart_start(m))
             b.pack(fill="x")
             self.simple_btns.append(b)
-            v = tk.StringVar(value="checking...")
+            v = tk.StringVar(value="big servers\nchoose a size" if mode == "verda" else "checking...")
             self.simple_vars[mode] = v
             tk.Label(f, textvariable=v, font=("Segoe UI", 9), fg="#334155", justify="left", anchor="w",
-                     wraplength=210).pack(fill="x", pady=(3, 0))
+                     wraplength=160).pack(fill="x", pady=(3, 0))
         opt = tk.Frame(sp)
-        opt.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        opt.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         tk.Label(opt, text="Slowest I accept:", font=("Segoe UI", 10, "bold"), fg="#334155").pack(side="left")
         saved = self.money.d.get("floor", "medium")
         cur = next((t for t, k in self.FLOORS if k == saved), self.FLOORS[0][0])
@@ -1492,17 +1503,8 @@ class CloudEngineApp:
                             font=("Segoe UI", 10), command=lambda: (self.money.d.__setitem__("keep_trying", bool(self.keep_var.get())),
                                                                     self.money.save()))
         kc.pack(side="left")
-        self.btn_verda = tk.Menubutton(opt, text="🚀 VERDA  ▾", font=("Segoe UI", 10, "bold"), bg="#0e7490", fg="#ffffff",
-                                       activebackground="#155e75", activeforeground="#ffffff", relief="raised", bd=2, padx=8,
-                                       cursor="hand2")
-        vm = tk.Menu(self.btn_verda, tearoff=0)
-        for k, label in (("vmax", "VERDA 360 - biggest (about 450 MN/s)"), ("vhalf", "VERDA 180 - big (about 250 MN/s)"),
-                         ("vmid", "VERDA 120 - medium (about 100 MN/s)"), ("vsmall", "VERDA 64 - small (about 50 MN/s)")):
-            vm.add_command(label=label, command=lambda k=k: self.start_verda_clicked(k))
-        self.btn_verda["menu"] = vm
-        self.btn_verda.pack(side="right")
         row2 = tk.Frame(sp)
-        row2.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        row2.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.adv_open = False
         self.adv_btn = tk.Button(row2, text="Advanced ▸   price list, exact server, DOUBLE, Leela brain", font=("Segoe UI", 9, "bold"),
                                  relief="groove", padx=8, pady=3, command=self.toggle_advanced)
@@ -1927,6 +1929,9 @@ class CloudEngineApp:
             if engine.speedmenu.engine_of(key) != eng:
                 continue
             t = self.level_btns[key]
+            if key in ("double", "pair"):                    # never available: hidden
+                t.grid_remove()
+                continue
             if t.status in ("quota", "none"):
                 t.grid_remove()
                 continue
@@ -2262,6 +2267,8 @@ class CloudEngineApp:
                 hist = {}
             for r in board["levels"]:
                 k, n = r["key"], r.get("count", 1)
+                if k in ("double", "pair"):
+                    continue
                 for o in (r.get("offers") or []) + (r.get("more") or []):
                     price, reg, az, t, vcpu, score = o[0] * n, o[1], o[2], o[3], o[4], o[5]
                     meas = L.LEARNED.get(t)
