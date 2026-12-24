@@ -219,6 +219,7 @@ class CloudEngineApp:
         self.root.after(4000, self.check_aws_credits)              # your real credit balance, every 12 hours
         self.root.after(9000, self.auto_update_connector)          # new ChessBase engine file builds itself
         self.root.after(6000, self.self_update_check)              # the app updates itself from GitHub
+        self.root.after(2500, self.refresh_verda_prices)           # live Verda prices in the VERDA menu
         if self.money.d.get("open_shop", False):
             self.root.after(900, self.open_shop)                    # the full price list opens at once
 
@@ -2094,7 +2095,7 @@ class CloudEngineApp:
             except Exception:
                 n = 0
             if n:
-                self.root.after(0, lambda: self._restart_after_update(n))
+                self.msg_queue.put(("ui", lambda: self._restart_after_update(n)))
         if not self.is_busy:
             threading.Thread(target=work, daemon=True).start()
         self.root.after(15 * 60 * 1000, self.self_update_check)
@@ -2110,6 +2111,42 @@ class CloudEngineApp:
             except Exception as e:
                 self.log("Please close and open the app again to use the new version (%s)." % e)
         self.root.after(3000, go)
+
+    VERDA_KEYS = ("vmax", "vhalf", "vmid", "vsmall")
+
+    def refresh_verda_prices(self):
+        """Live Verda prices (and 'free now' when the keys are set) in the VERDA menu and under the button."""
+        def work():
+            try:
+                import verda
+                rows = {r["key"]: r for r in verda.tier_rows()}
+                free = {}
+                if verda.configured():
+                    av = verda.availability(True) or {}
+                    types = verda.cpu_types()
+                    for k, (lo, hi, _m) in verda.TIERS.items():
+                        free[k] = any(av.get(t["type"]) for t in types if lo <= t["vcpu"] <= hi)
+                self.msg_queue.put(("ui", lambda: self._paint_verda(rows, free)))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(5 * 60 * 1000, self.refresh_verda_prices)
+
+    def _paint_verda(self, rows, free):
+        try:
+            menu = self.btn_verda.nametowidget(self.btn_verda["menu"])
+            lines = []
+            for i, k in enumerate(self.VERDA_KEYS):
+                r = rows.get(k)
+                if not r:
+                    continue
+                st = "" if k not in free else ("  ✅ free now" if free[k] else "  🔴 full")
+                menu.entryconfigure(i, label="%s  -  $%.2f/h  -  %s%s" % (r["name"], r["price"], r["speed"], st))
+                lines.append("%s  $%.2f/h%s" % (r["name"].replace("VERDA ", ""), r["price"], "" if k not in free else (" ✅" if free[k] else " 🔴")))
+            if lines:
+                self.simple_vars["verda"].set("\n".join(lines[:4]))
+        except Exception:
+            pass
 
     def start_verda_clicked(self, size="vmax"):
         """The big Verda server (about 360 cores) from verda.com: spot price first, never above the price limit."""
