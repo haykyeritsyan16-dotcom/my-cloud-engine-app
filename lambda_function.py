@@ -299,7 +299,7 @@ def describe_server(reg, inst):
         hours = 3
     return {
         "id": inst["InstanceId"], "region": reg, "place": place(reg), "type": itype,
-        "size": str(size).upper(), "speed": speedmenu.speed_of(size) or SIZES.get(size, (0, 0, ""))[2] or ("~450 MN/s" if size == "vmax" else ""),
+        "size": str(size).upper(), "speed": speedmenu.speed_of(size) or SIZES.get(size, (0, 0, ""))[2] or (("~%d MN/s" % __import__("verda").TIERS[size][2]) if size in ("vmax", "vhalf", "vmid", "vsmall") else ""),
         "price": price, "elapsed": elapsed, "spent": round(price * elapsed / 3600.0, 3),
         "hours": hours, "ip": ip, "phase": phase, "idle": tags.get("idle", ""),
         "threads": (probe or {}).get("threads"), "build": (probe or {}).get("build", ""),
@@ -527,8 +527,7 @@ def api_prices(q):
     except Exception as e:
         print("price history skipped:", repr(e)[:120])
     try:
-        vr = verda_row()
-        if vr:
+        for vr in verda_rows():
             levels.append(dict(vr))
     except Exception as e:
         print("verda row skipped:", repr(e)[:120])
@@ -627,7 +626,7 @@ def cluster_keys(ec2):
 
 def api_start(body):
     key = str(body.get("size", "")).lower()
-    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax"):
+    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax", "vhalf", "vmid", "vsmall"):
         raise UserError("Unknown size.")
     try:
         hours = max(1, min(8, int(body.get("hours", 3))))
@@ -641,8 +640,8 @@ def api_start(body):
     if existing:
         return {"started": False, "message": "A server is already running. Press STOP first to change size.",
                 "servers": [describe_server(*x) for x in existing if not is_peer(x[1])]}
-    if key == "vmax":
-        return start_verda(hours, idle_min)
+    if key in ("vmax", "vhalf", "vmid", "vsmall"):
+        return start_verda(hours, idle_min, key)
     regs = enabled_regions()
     # a server that was just stopped still counts against the AWS limit for about 1 minute
     def deleting(reg):
@@ -815,17 +814,17 @@ def job_startsrv(job, left, tick):
     from concurrent.futures import ThreadPoolExecutor as TPE
     st, body = job["st"], job["body"]
     key = str(body.get("size", "")).lower()
-    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax"):
+    if key not in speedmenu.BY_KEY and key not in ("tournament", "vmax", "vhalf", "vmid", "vsmall"):
         job["result"] = {"started": False, "message": "Unknown size."}
         return True
     hours = max(1, min(8, int(body.get("hours", 3) or 3)))
     idle_min = max(0, min(240, int(body.get("idle", 20) or 20)))
-    if key == "vmax":
+    if key in ("vmax", "vhalf", "vmid", "vsmall"):
         try:
             if [x for x in find_servers() if not is_peer(x[1])]:
                 job["result"] = {"started": False, "message": "A server is already running. Press STOP first to change size."}
             else:
-                job["result"] = start_verda(hours, idle_min)
+                job["result"] = start_verda(hours, idle_min, key)
         except UserError as e:
             job["result"] = {"started": False, "message": str(e).replace("BUSY:", ""), "level": key}
         except Exception as e:
@@ -1037,25 +1036,29 @@ def api_quota_ask(_body):
 _vrow = {"t": 0, "v": None}
 
 
-def verda_row():
-    """The menu line for the big Verda machine (None when Verda is not connected)."""
+def verda_rows():
+    """Menu lines for the Verda machines (empty when Verda is not connected)."""
     import verda
     if not verda.configured():
-        return None
+        return []
     if time.time() - _vrow["t"] > 600:
         _vrow["t"] = time.time()
-        row = {"key": "vmax", "name": "VERDA 360", "speed": "~450 MN/s", "limit": verda_max_price(), "count": 1,
-               "now": None, "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": 1.73,
-               "place": "Verda Cloud", "region": "verda", "score": 5}
+        rows = []
         try:
-            big = max(verda.cpu_types(), key=lambda t: t["vcpu"])
-            if big["spot"]:
-                row["price"] = round(big["spot"], 2)
-            row["name"] = "VERDA %d" % big["vcpu"]
-        except Exception:
-            pass
-        _vrow["v"] = row
-    return _vrow["v"]
+            for r in verda.tier_rows():
+                rows.append({"key": r["key"], "name": r["name"], "speed": r["speed"], "limit": verda_max_price(), "count": 1,
+                             "now": None, "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": r["price"],
+                             "place": "Verda Cloud", "region": "verda", "score": 5})
+        except Exception as e:
+            print("verda tiers failed:", repr(e)[:120])
+        if rows:
+            _vrow["v"] = rows
+        elif _vrow["v"] is None:
+            _vrow["t"] = 0
+            return [{"key": "vmax", "name": "VERDA 360", "speed": "~450 MN/s", "limit": verda_max_price(), "count": 1, "now": None,
+                     "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": 1.73, "place": "Verda Cloud",
+                     "region": "verda", "score": 5}]
+    return _vrow["v"] or []
 
 
 def verda_max_price():
@@ -1065,14 +1068,15 @@ def verda_max_price():
         return 5.0
 
 
-def start_verda(hours, idle_min):
+def start_verda(hours, idle_min, key="vmax"):
     """VERDA: the biggest CPU machine (about 360 cores). Spot first; on-demand only under the price limit."""
     import verda
     if not verda.configured():
         raise UserError("Verda is not connected yet (the two keys are missing in the Lambda).")
     token = secrets.token_hex(16)
     try:
-        r = verda.start(hours, idle_min, token, verda_max_price(), TAG)
+        lo, hi, _m = verda.TIERS[key]
+        r = verda.start(hours, idle_min, token, verda_max_price(), TAG, min_vcpu=lo, max_vcpu=hi, size=key)
     except verda.VerdaError as e:
         if e.status == 429:
             raise UserError("BUSY:Verda is still starting another server. Try again in a minute.")
@@ -1083,7 +1087,7 @@ def start_verda(hours, idle_min):
         raise UserError("BUSY:Verda has no big server free under $%.2f/h right now." % verda_max_price())
     note = "Verda %d cores, %s. Ready in about 4-6 minutes." % (r["vcpu"], "spot" if r["spot"] else "on-demand")
     return {"started": True, "id": "verda:" + str(r["id"]), "region": "verda", "place": place("verda"), "type": r["type"],
-            "price": r["price"], "size": "VERDA %d" % r["vcpu"], "speed": "~%d MN/s (estimate)" % (r["vcpu"] * 1.2),
+            "price": r["price"], "size": "VERDA %d" % r["vcpu"], "speed": "~%d MN/s (estimate)" % verda.TIERS[key][2],
             "chessbase_ok": False, "note": note}
 
 

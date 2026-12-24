@@ -14,8 +14,25 @@ class VerdaError(Exception):
         self.status, self.msg = status, msg
 
 
+KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verda_keys.txt")   # laptop: line 1 = client id, line 2 = secret
+
+
+def creds():
+    """(client_id, client_secret) from the environment (Lambda) or from verda_keys.txt (laptop); None if missing."""
+    i, sec = os.environ.get("VERDA_CLIENT_ID", ""), os.environ.get("VERDA_CLIENT_SECRET", "")
+    if i and sec:
+        return i.strip(), sec.strip()
+    try:
+        lines = [l.strip() for l in open(KEYS_FILE, encoding="utf-8") if l.strip()]
+        if len(lines) >= 2:
+            return lines[0], lines[1]
+    except Exception:
+        pass
+    return None
+
+
 def configured():
-    return bool(os.environ.get("VERDA_CLIENT_ID") and os.environ.get("VERDA_CLIENT_SECRET"))
+    return creds() is not None
 
 
 def _http(method, path, body=None, token=None, timeout=15):
@@ -50,9 +67,8 @@ def get_token():
         return _tok["v"]
     if not configured():
         raise VerdaError(0, "VERDA_CLIENT_ID / VERDA_CLIENT_SECRET are not set in the Lambda")
-    r = _http("POST", "/oauth2/token", {"grant_type": "client_credentials",
-                                        "client_id": os.environ["VERDA_CLIENT_ID"],
-                                        "client_secret": os.environ["VERDA_CLIENT_SECRET"]})
+    cid, csec = creds()
+    r = _http("POST", "/oauth2/token", {"grant_type": "client_credentials", "client_id": cid, "client_secret": csec})
     _tok["v"] = r["access_token"]
     _tok["exp"] = time.time() + float(r.get("expires_in", 3600))
     return _tok["v"]
@@ -102,10 +118,30 @@ def availability(spot):
     return res
 
 
-def offers(max_price, min_vcpu=64):
+# sizes in the app: key -> (min vCPU, max vCPU, estimated MN/s). Verda CPU machines: 4..120 vCPU (older AMD) and 180 / 360 vCPU (newer AMD)
+TIERS = {"vmax": (300, 100000, 450), "vhalf": (150, 299, 250), "vmid": (96, 149, 100), "vsmall": (48, 95, 50)}
+
+
+def tier_rows():
+    """The biggest machine of each size tier from the public price list: [{key, name, vcpu, price, speed}]"""
+    types = cpu_types()
+    rows = []
+    for key, (lo, hi, mns) in TIERS.items():
+        c = [t for t in types if lo <= t["vcpu"] <= hi]
+        if not c:
+            continue
+        t = max(c, key=lambda x: x["vcpu"])
+        price = t["spot"] or t["ond"]
+        if price:
+            rows.append({"key": key, "name": "VERDA %d" % t["vcpu"], "vcpu": t["vcpu"], "price": round(price, 2),
+                         "speed": "~%d MN/s" % mns})
+    return rows
+
+
+def offers(max_price, min_vcpu=64, max_vcpu=100000):
     """Machines we may start now, biggest first. Each: dict(type, vcpu, loc, spot, price).
     Spot first (cheap); on-demand only if the price is under max_price."""
-    types = [t for t in cpu_types() if t["vcpu"] >= min_vcpu]
+    types = [t for t in cpu_types() if min_vcpu <= t["vcpu"] <= max_vcpu]
     out = []
     for spot in (True, False):
         av = availability(spot)
@@ -158,6 +194,7 @@ def startup_script(hours, token, idle_min, cred):
              ("/usr/local/bin/sf-web", "755", S.SF_WEB), ("/etc/sf-web-token", "600", token),
              ("/etc/systemd/system/sf-web.service", "644", S.SF_WEB_SERVICE),
              ("/usr/local/bin/sf-tb-get", "755", S.TB_GET), ("/usr/local/bin/sf-die", "755", die),
+             ("/usr/local/bin/sf-bench", "755", BENCH_SCRIPT),
              ("/etc/sf-verda", "600", json.dumps({"id": cred[0], "secret": cred[1], "base": BASE}))]
     out = ["#!/bin/bash", "rm -f /var/tmp/ready /var/tmp/progress /var/tmp/built /var/tmp/sfweb_active"]
     for i, (path, mode, content) in enumerate(files):
@@ -170,12 +207,34 @@ def startup_script(hours, token, idle_min, cred):
     eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
     out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
     out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
+    out.append("echo 'self-test: finding the fastest thread count (about 1 minute)...' > /var/tmp/progress")
+    out.append("/usr/local/bin/sf-bench; systemctl restart sf-web")
     out.append("touch /var/tmp/ready")
     text = "\n".join(out) + "\n"
     if len(text) > 64000:
         raise VerdaError(0, "start-up script too long")
     return text
 
+
+BENCH_SCRIPT = r'''#!/bin/bash
+# Self-test: tries a few thread counts with Stockfish's own benchmark and keeps the fastest (written to /etc/sf-threads).
+SF=${SF:-/usr/local/bin/stockfish}
+LIMIT=${LIMIT:-60000000}
+OUT=${OUT:-/var/tmp/bench.txt}
+N=$(nproc)
+[ -x "$SF" ] || exit 0
+: > "$OUT"
+best=0; bt=$((N - 1)); [ "$bt" -lt 1 ] && bt=1
+for T in $((N - 1)) $((N * 3 / 4)) $((N / 2)); do
+  [ "$T" -lt 1 ] && continue
+  nps=$(timeout 90 "$SF" bench 4096 "$T" "$LIMIT" default nodes 2>&1 | grep -i 'Nodes/second' | tr -dc '0-9\n' | head -1)
+  echo "$T threads: ${nps:-failed} nodes/second" >> "$OUT"
+  if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; bt=$T; fi
+done
+echo "best: $bt threads, $((best / 1000000)) MN/s" >> "$OUT"
+[ -n "${NOWRITE:-}" ] || echo "$bt" > /etc/sf-threads
+echo "Self-test done: $((best / 1000000)) MN/s with $bt threads" > /var/tmp/progress
+'''
 
 DIE_SCRIPT = r'''#!/usr/bin/env python3
 # delete THIS server on Verda (stops the billing). Fallback: shutdown.
@@ -206,12 +265,39 @@ def _tags(d):
     return [{"key": k, "value": str(v)} for k, v in d.items()]
 
 
-def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35):
+def ensure_ssh_key(pub, name="mce-laptop"):
+    """Make sure this public key is registered on Verda; returns its id."""
+    pub = pub.strip()
+    for k in api("GET", "/ssh-keys") or []:
+        if str(k.get("key", "")).strip().split(" ")[:2] == pub.split(" ")[:2]:
+            return k.get("id")
+    r = api("POST", "/ssh-keys", {"name": name, "key": pub})
+    return r if isinstance(r, str) else (r or {}).get("id")
+
+
+def wait_ip(vid, timeout=240, cancel=lambda: False):
+    """Wait until the server is running and has an address. Returns the instance dict or None."""
+    t0 = time.time()
+    while time.time() - t0 < timeout and not cancel():
+        try:
+            v = get_one(vid)
+            if v and str(v.get("status", "")).lower() == "running" and v.get("ip"):
+                return v
+            if v and str(v.get("status", "")).lower() in ("error", "no_capacity", "installation_failed", "discontinued", "offline"):
+                return None
+        except VerdaError:
+            pass
+        time.sleep(5)
+    return None
+
+
+def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35, ssh_key_ids=None,
+          size="vmax", max_vcpu=100000):
     """Try the offers one after the other. Returns the new server (app shape) or raises VerdaError/None."""
     t0 = time.time()
     last = None
     seen = set()
-    for o in offers(max_price, min_vcpu):
+    for o in offers(max_price, min_vcpu, max_vcpu):
         if time.time() - t0 > budget:
             break
         key = (o["type"], o["loc"], o["spot"])
@@ -223,10 +309,12 @@ def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu
                 "image": pick_image(o["type"]), "is_spot": o["spot"],
                 "contract": "SPOT" if o["spot"] else "PAY_AS_YOU_GO",
                 "startup_script": startup_script(hours, web_token, idle_min,
-                                                 (os.environ["VERDA_CLIENT_ID"], os.environ["VERDA_CLIENT_SECRET"])),
-                "tags": _tags({"app": app_tag, "sfweb": web_token, "size": "vmax", "price": "%.4f" % o["price"],
+                                                 creds()),
+                "tags": _tags({"app": app_tag, "sfweb": web_token, "size": size, "price": "%.4f" % o["price"],
                                "hours": hours, "idle": idle_min, "from": int(time.time()),
                                "until": int(time.time()) + hours * 3600})}
+        if ssh_key_ids:
+            body["ssh_key_ids"] = list(ssh_key_ids)
         if o["loc"]:
             body["location_code"] = o["loc"]
         try:
