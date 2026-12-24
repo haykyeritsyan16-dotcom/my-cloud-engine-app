@@ -87,8 +87,24 @@ def _f(x):
         return None
 
 
+_cache = {}
+
+
+def _cached(key, ttl, fn):
+    c = _cache.get(key)
+    if c and time.time() - c[0] < ttl:
+        return c[1]
+    v = fn()
+    _cache[key] = (time.time(), v)
+    return v
+
+
 def cpu_types():
-    """Big CPU machines from the public price list: [{type, vcpu, spot, ond, loc:{code:(spot, ond)}}]"""
+    """Big CPU machines from the public price list (cached 2 minutes)."""
+    return _cached("types", 120, _cpu_types)
+
+
+def _cpu_types():
     out = []
     for t in _http("GET", "/instance-types") or []:
         name = str(t.get("instance_type", ""))
@@ -106,7 +122,11 @@ def cpu_types():
 
 
 def availability(spot):
-    """{type: [location codes with free capacity right now]}"""
+    """{type: [location codes with free capacity right now]} (cached 30 seconds)"""
+    return _cached(("av", bool(spot)), 30, lambda: _availability(spot))
+
+
+def _availability(spot):
     res = {}
     try:
         r = api("GET", "/instance-availability?is_spot=%s" % ("true" if spot else "false"))
@@ -119,7 +139,7 @@ def availability(spot):
 
 
 # sizes in the app: key -> (min vCPU, max vCPU, estimated MN/s). Verda CPU machines: 4..120 vCPU (older AMD) and 180 / 360 vCPU (newer AMD)
-TIERS = {"vmax": (300, 100000, 450), "vhalf": (150, 299, 250), "vmid": (96, 149, 100), "vsmall": (48, 95, 50)}
+TIERS = {"vmax": (300, 100000, 289), "vhalf": (150, 299, 165), "vmid": (96, 149, 90), "vsmall": (48, 95, 45)}   # vmax measured (289); the others are estimates
 
 
 def tier_rows():
