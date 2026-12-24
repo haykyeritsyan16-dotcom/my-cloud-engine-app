@@ -287,10 +287,56 @@ def is_peer(inst):
     return any(t["Key"] == "role" and t["Value"] == "peer" for t in inst.get("Tags", []))
 
 
+def recent_lost(hint=None, max_age=900):
+    """Servers that AWS itself took back (spot interruption) in the last few minutes. A server that was stopped by you
+    or ended by the app's own timer is NOT in this list, so the app never restarts those."""
+    regs = [hint] if hint in REGIONS else enabled_regions()
+
+    def one(reg):
+        out = []
+        try:
+            r = client("ec2", reg).describe_instances(Filters=[
+                {"Name": "tag:app", "Values": [TAG]},
+                {"Name": "instance-state-name", "Values": ["shutting-down", "terminated"]}])
+        except Exception:
+            return out
+        for res in r.get("Reservations", []):
+            for i in res.get("Instances", []):
+                if is_peer(i):
+                    continue
+                code = (i.get("StateReason") or {}).get("Code", "")
+                if code != "Server.SpotInstanceTermination":
+                    continue
+                m = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)", i.get("StateTransitionReason", "") or "")
+                age = None
+                if m:
+                    try:
+                        import calendar
+                        age = time.time() - calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+                    except Exception:
+                        age = None
+                if age is None or age > max_age:
+                    continue
+                tags = {t["Key"]: t["Value"] for t in i.get("Tags", [])}
+                out.append({"id": i["InstanceId"], "size": tags.get("size", ""), "place": place(reg),
+                            "code": code, "ago": int(age)})
+        return out
+    res = []
+    for part in pmap(one, regs):
+        res.extend(part)
+    return sorted(res, key=lambda x: x["ago"])
+
+
 def api_status(q):
     found = [x for x in find_servers(q.get("region")) if not is_peer(x[1])]
     servers = pmap(lambda x: describe_server(*x), found)
-    return {"running": bool(servers), "servers": servers}
+    out = {"running": bool(servers), "servers": servers}
+    if not servers and q.get("lost"):
+        try:
+            out["lost"] = recent_lost(q.get("region"))
+        except Exception:
+            out["lost"] = []
+    return out
 
 
 def best_for(reg, itype):
