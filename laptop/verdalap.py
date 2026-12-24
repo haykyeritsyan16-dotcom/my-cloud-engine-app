@@ -18,6 +18,12 @@ def _price_limit():
         return MAX_PRICE
 
 
+def _label(itype):
+    import re
+    m = re.search(r"(\d+)V", itype.upper())
+    return "VERDA %s" % m.group(1) if m else "VERDA"
+
+
 def find():
     """Our running Verda servers (raw dicts). [] when Verda is not set up or not reachable."""
     if not configured():
@@ -42,13 +48,13 @@ def details(v):
         hours = int(tags.get("hours", "3"))
     except ValueError:
         hours = 3
-    return {"instance_id": inst["InstanceId"], "instance_type": inst["InstanceType"], "size": "VERDA",
-            "speed": "~450 MN/s (estimate)", "price_per_hour": price, "elapsed_seconds": elapsed,
+    return {"instance_id": inst["InstanceId"], "instance_type": inst["InstanceType"], "size": _label(inst["InstanceType"]),
+            "speed": "~%d MN/s (estimate)" % verda.TIERS.get(tags.get("size", "vmax"), verda.TIERS["vmax"])[2], "price_per_hour": price, "elapsed_seconds": elapsed,
             "spent_usd": price * elapsed / 3600.0, "hours_limit": hours, "ip": inst["PublicIpAddress"],
             "region": "verda", "region_label": "Verda Cloud", "launch_ts": start}
 
 
-def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", idle_min=20):
+def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", idle_min=20, size="vmax"):
     """Starts the big server. Returns its details dict. Raises RuntimeError with a plain message."""
     if not configured():
         raise RuntimeError("Verda keys are missing. Put them in verda_keys.txt (line 1 Client ID, line 2 secret).")
@@ -61,7 +67,9 @@ def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", 
     try:
         kid = verda.ensure_ssh_key(pub)
         token = secrets.token_hex(16)
-        r = verda.start(hours, idle_min, token, _price_limit(), tag, ssh_key_ids=[kid] if kid else None, budget=60)
+        lo, hi, _m = verda.TIERS.get(size, verda.TIERS["vmax"])
+        r = verda.start(hours, idle_min, token, _price_limit(), tag, ssh_key_ids=[kid] if kid else None, budget=60,
+                        min_vcpu=lo, max_vcpu=hi, size=size)
     except verda.VerdaError as e:
         if e.status in (401, 403):
             raise RuntimeError("Verda says the keys are wrong. Check verda_keys.txt.")
@@ -90,6 +98,12 @@ def wait_ready(target, ssh_cmd_prefix, say, cancel=lambda: False, timeout=600):
             out = subprocess.run(ssh_cmd_prefix + ["test -f /var/tmp/ready && echo READY; cat /var/tmp/progress 2>/dev/null | tail -1"],
                                  capture_output=True, text=True, timeout=25).stdout
             if "READY" in out:
+                try:
+                    b = subprocess.run(ssh_cmd_prefix + ["cat /var/tmp/bench.txt 2>/dev/null"], capture_output=True, text=True, timeout=25).stdout
+                    for line in b.strip().splitlines():
+                        say("Self-test: " + line)
+                except Exception:
+                    pass
                 return True
             msg = out.strip().splitlines()[-1] if out.strip() else "starting..."
             if msg != last:

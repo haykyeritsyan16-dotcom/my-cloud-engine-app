@@ -17,45 +17,18 @@ class VerdaError(Exception):
 KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verda_keys.txt")   # laptop: line 1 = client id, line 2 = secret
 
 
-def _read_lines():
-    try:
-        raw = open(KEYS_FILE, "rb").read()
-    except Exception:
-        return None
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
-        try:
-            text = raw.decode(enc)
-            break
-        except Exception:
-            text = None
-    if text is None:
-        return []
-    return [l.strip().strip('"').strip() for l in text.replace("\x00", "").splitlines() if l.strip()]
-
-
 def creds():
     """(client_id, client_secret) from the environment (Lambda) or from verda_keys.txt (laptop); None if missing."""
     i, sec = os.environ.get("VERDA_CLIENT_ID", ""), os.environ.get("VERDA_CLIENT_SECRET", "")
     if i and sec:
         return i.strip(), sec.strip()
-    lines = _read_lines()
-    if lines and len(lines) >= 2 and lines[0] and lines[1] and "echo is" not in lines[1].lower() and "echo is" not in lines[0].lower():
-        return lines[0], lines[1]
-    return None
-
-
-def diagnose():
-    """Plain text about verda_keys.txt WITHOUT the secret values."""
-    names = []
     try:
-        names = [n for n in os.listdir(os.path.dirname(KEYS_FILE)) if n.lower().startswith("verda_keys")]
+        lines = [l.strip() for l in open(KEYS_FILE, encoding="utf-8") if l.strip()]
+        if len(lines) >= 2:
+            return lines[0], lines[1]
     except Exception:
         pass
-    lines = _read_lines()
-    if lines is None:
-        return "The app looks for:\n%s\nFiles named verda_keys* in that folder: %s\nThe file could not be read." % (KEYS_FILE, names or "none")
-    return ("The app looks for:\n%s\nFiles named verda_keys* there: %s\nLines with text: %d (line lengths: %s)\n"
-            "Expected: 2 lines (ID, then secret)." % (KEYS_FILE, names or "none", len(lines), [len(l) for l in lines]))
+    return None
 
 
 def configured():
@@ -145,10 +118,30 @@ def availability(spot):
     return res
 
 
-def offers(max_price, min_vcpu=64):
+# sizes in the app: key -> (min vCPU, max vCPU, estimated MN/s). Verda CPU machines: 4..120 vCPU (older AMD) and 180 / 360 vCPU (newer AMD)
+TIERS = {"vmax": (300, 100000, 450), "vhalf": (150, 299, 250), "vmid": (96, 149, 100), "vsmall": (48, 95, 50)}
+
+
+def tier_rows():
+    """The biggest machine of each size tier from the public price list: [{key, name, vcpu, price, speed}]"""
+    types = cpu_types()
+    rows = []
+    for key, (lo, hi, mns) in TIERS.items():
+        c = [t for t in types if lo <= t["vcpu"] <= hi]
+        if not c:
+            continue
+        t = max(c, key=lambda x: x["vcpu"])
+        price = t["spot"] or t["ond"]
+        if price:
+            rows.append({"key": key, "name": "VERDA %d" % t["vcpu"], "vcpu": t["vcpu"], "price": round(price, 2),
+                         "speed": "~%d MN/s" % mns})
+    return rows
+
+
+def offers(max_price, min_vcpu=64, max_vcpu=100000):
     """Machines we may start now, biggest first. Each: dict(type, vcpu, loc, spot, price).
     Spot first (cheap); on-demand only if the price is under max_price."""
-    types = [t for t in cpu_types() if t["vcpu"] >= min_vcpu]
+    types = [t for t in cpu_types() if min_vcpu <= t["vcpu"] <= max_vcpu]
     out = []
     for spot in (True, False):
         av = availability(spot)
@@ -201,6 +194,7 @@ def startup_script(hours, token, idle_min, cred):
              ("/usr/local/bin/sf-web", "755", S.SF_WEB), ("/etc/sf-web-token", "600", token),
              ("/etc/systemd/system/sf-web.service", "644", S.SF_WEB_SERVICE),
              ("/usr/local/bin/sf-tb-get", "755", S.TB_GET), ("/usr/local/bin/sf-die", "755", die),
+             ("/usr/local/bin/sf-bench", "755", BENCH_SCRIPT),
              ("/etc/sf-verda", "600", json.dumps({"id": cred[0], "secret": cred[1], "base": BASE}))]
     out = ["#!/bin/bash", "rm -f /var/tmp/ready /var/tmp/progress /var/tmp/built /var/tmp/sfweb_active"]
     for i, (path, mode, content) in enumerate(files):
@@ -213,12 +207,34 @@ def startup_script(hours, token, idle_min, cred):
     eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
     out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
     out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
+    out.append("echo 'self-test: finding the fastest thread count (about 1 minute)...' > /var/tmp/progress")
+    out.append("/usr/local/bin/sf-bench; systemctl restart sf-web")
     out.append("touch /var/tmp/ready")
     text = "\n".join(out) + "\n"
     if len(text) > 64000:
         raise VerdaError(0, "start-up script too long")
     return text
 
+
+BENCH_SCRIPT = r'''#!/bin/bash
+# Self-test: tries a few thread counts with Stockfish's own benchmark and keeps the fastest (written to /etc/sf-threads).
+SF=${SF:-/usr/local/bin/stockfish}
+LIMIT=${LIMIT:-60000000}
+OUT=${OUT:-/var/tmp/bench.txt}
+N=$(nproc)
+[ -x "$SF" ] || exit 0
+: > "$OUT"
+best=0; bt=$((N - 1)); [ "$bt" -lt 1 ] && bt=1
+for T in $((N - 1)) $((N * 3 / 4)) $((N / 2)); do
+  [ "$T" -lt 1 ] && continue
+  nps=$(timeout 90 "$SF" bench 4096 "$T" "$LIMIT" default nodes 2>&1 | grep -i 'Nodes/second' | tr -dc '0-9\n' | head -1)
+  echo "$T threads: ${nps:-failed} nodes/second" >> "$OUT"
+  if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; bt=$T; fi
+done
+echo "best: $bt threads, $((best / 1000000)) MN/s" >> "$OUT"
+[ -n "${NOWRITE:-}" ] || echo "$bt" > /etc/sf-threads
+echo "Self-test done: $((best / 1000000)) MN/s with $bt threads" > /var/tmp/progress
+'''
 
 DIE_SCRIPT = r'''#!/usr/bin/env python3
 # delete THIS server on Verda (stops the billing). Fallback: shutdown.
@@ -275,12 +291,13 @@ def wait_ip(vid, timeout=240, cancel=lambda: False):
     return None
 
 
-def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35, ssh_key_ids=None):
+def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35, ssh_key_ids=None,
+          size="vmax", max_vcpu=100000):
     """Try the offers one after the other. Returns the new server (app shape) or raises VerdaError/None."""
     t0 = time.time()
     last = None
     seen = set()
-    for o in offers(max_price, min_vcpu):
+    for o in offers(max_price, min_vcpu, max_vcpu):
         if time.time() - t0 > budget:
             break
         key = (o["type"], o["loc"], o["spot"])
@@ -293,7 +310,7 @@ def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu
                 "contract": "SPOT" if o["spot"] else "PAY_AS_YOU_GO",
                 "startup_script": startup_script(hours, web_token, idle_min,
                                                  creds()),
-                "tags": _tags({"app": app_tag, "sfweb": web_token, "size": "vmax", "price": "%.4f" % o["price"],
+                "tags": _tags({"app": app_tag, "sfweb": web_token, "size": size, "price": "%.4f" % o["price"],
                                "hours": hours, "idle": idle_min, "from": int(time.time()),
                                "until": int(time.time()) + hours * 3600})}
         if ssh_key_ids:

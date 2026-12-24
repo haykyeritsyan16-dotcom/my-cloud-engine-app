@@ -1457,12 +1457,12 @@ def exact_plan(board, exact):
             for o in (lv.get("offers") or []) + (lv.get("more") or []) if o[3] == exact["type"] and o[1] == exact["region"] and (not lim or o[0] <= lim)]
 
 
-def cmd_start_verda(hours=DEFAULT_HOURS):
+def cmd_start_verda(hours=DEFAULT_HOURS, size="vmax"):
     """VERDA: one big server (about 360 cores) from verda.com. Needs verda_keys.txt."""
     import verdalap
     ensure_local_key()
     try:
-        d = verdalap.start(hours, say, lambda: CANCEL.is_set(), KEY_FILE, TAG)
+        d = verdalap.start(hours, say, lambda: CANCEL.is_set(), KEY_FILE, TAG, size=size)
     except RuntimeError as e:
         fail(str(e))
     target = "root@" + d["ip"]
@@ -1470,7 +1470,7 @@ def cmd_start_verda(hours=DEFAULT_HOURS):
     ok = verdalap.wait_ready(target, ssh_args(target), say, lambda: CANCEL.is_set(), 600)
     write_ips(target, False, True)
     try:
-        json.dump({"instance_id": d["instance_id"], "size": "VERDA", "price": d["price_per_hour"], "hours": hours,
+        json.dump({"instance_id": d["instance_id"], "size": d["size"], "price": d["price_per_hour"], "hours": hours,
                    "start_time": d["launch_ts"], "speed": d["speed"], "instance_type": d["instance_type"]},
                   open(INFO_FILE, "w", encoding="utf-8"))
     except Exception:
@@ -1485,8 +1485,8 @@ def cmd_start_verda(hours=DEFAULT_HOURS):
 
 def cmd_start(size="max", hours=DEFAULT_HOURS, cap=None, exact=None, floor=None):
     CANCEL.clear()
-    if size == "vmax":
-        return cmd_start_verda(hours)
+    if size in ("vmax", "vhalf", "vmid", "vsmall"):
+        return cmd_start_verda(hours, size)
     t_start = time.time()
     if size not in speedmenu.BY_KEY and size != "tournament":
         fail("Unknown size '%s'. Use: %s, tournament" % (size, ", ".join(speedmenu.ORDER)))

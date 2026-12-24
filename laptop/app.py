@@ -1492,9 +1492,14 @@ class CloudEngineApp:
                             font=("Segoe UI", 10), command=lambda: (self.money.d.__setitem__("keep_trying", bool(self.keep_var.get())),
                                                                     self.money.save()))
         kc.pack(side="left")
-        self.btn_verda = tk.Button(opt, text="🚀 VERDA 360 (big, ~450 MN/s)", font=("Segoe UI", 10, "bold"), bg="#0e7490", fg="#ffffff",
-                                   activebackground="#155e75", activeforeground="#ffffff", relief="raised", bd=2, padx=8,
-                                   cursor="hand2", command=self.start_verda_clicked)
+        self.btn_verda = tk.Menubutton(opt, text="🚀 VERDA  ▾", font=("Segoe UI", 10, "bold"), bg="#0e7490", fg="#ffffff",
+                                       activebackground="#155e75", activeforeground="#ffffff", relief="raised", bd=2, padx=8,
+                                       cursor="hand2")
+        vm = tk.Menu(self.btn_verda, tearoff=0)
+        for k, label in (("vmax", "VERDA 360 - biggest (about 450 MN/s)"), ("vhalf", "VERDA 180 - big (about 250 MN/s)"),
+                         ("vmid", "VERDA 120 - medium (about 100 MN/s)"), ("vsmall", "VERDA 64 - small (about 50 MN/s)")):
+            vm.add_command(label=label, command=lambda k=k: self.start_verda_clicked(k))
+        self.btn_verda["menu"] = vm
         self.btn_verda.pack(side="right")
         row2 = tk.Frame(sp)
         row2.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
@@ -2101,7 +2106,7 @@ class CloudEngineApp:
                 self.log("Please close and open the app again to use the new version (%s)." % e)
         self.root.after(3000, go)
 
-    def start_verda_clicked(self):
+    def start_verda_clicked(self, size="vmax"):
         """The big Verda server (about 360 cores) from verda.com: spot price first, never above the price limit."""
         if self.is_busy:
             return
@@ -2118,10 +2123,10 @@ class CloudEngineApp:
             return
         hours = self.get_selected_hours()
         if not messagebox.askyesno("Start the big Verda server?",
-                                   "About 360 cores, about $1.7 per hour (spot) - never more than $%.2f per hour.\n"
+                                   "A Verda server (spot price first) - never more than $%.2f per hour.\n"
                                    "It deletes itself after %s hours or when the engine is idle.\n\nStart it?" % (verdalap._price_limit(), hours)):
             return
-        self.execute_start_server("vmax", hours, source="Desktop")
+        self.execute_start_server(size, hours, source="Desktop")
 
     def stop_server_clicked(self):
         if self.hunts:
