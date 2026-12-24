@@ -1466,8 +1466,12 @@ def cmd_start_verda(hours=DEFAULT_HOURS, size="vmax"):
     except RuntimeError as e:
         fail(str(e))
     target = "root@" + d["ip"]
-    say("Server %s is on. Installing the engine (about 4-6 minutes)..." % d["ip"])
-    ok = verdalap.wait_ready(target, ssh_args(target), say, lambda: CANCEL.is_set(), 600)
+    if d.get("fast"):
+        say("Server %s is on. Starting from your saved disk (about 1 minute)..." % d["ip"])
+    else:
+        say("Server %s is on. Installing the engine (about 4-6 minutes)..." % d["ip"])
+    ok = verdalap.wait_ready(target, ssh_args(target), say, lambda: CANCEL.is_set(), 600,
+                             rescue_script=d.get("script") if d.get("fast") else None)
     write_ips(target, False, True)
     try:
         json.dump({"instance_id": d["instance_id"], "size": d["size"], "price": d["price_per_hour"], "hours": hours,
@@ -1481,6 +1485,17 @@ def cmd_start_verda(hours=DEFAULT_HOURS, size="vmax"):
     else:
         say("The server is running but the engine is not ready yet. Wait 2 more minutes, then try ChessBase. "
             "If it never works, press STOP (it stops the billing).")
+
+
+def cmd_make_fast_disk():
+    """One time: prepare the saved disk that makes every Verda start about 3x quicker."""
+    import verdalap
+    CANCEL.clear()
+    ensure_local_key()
+    try:
+        verdalap.make_fast_disk(say, lambda: CANCEL.is_set(), KEY_FILE, ssh_args)
+    except RuntimeError as e:
+        fail(str(e))
 
 
 def cmd_start(size="max", hours=DEFAULT_HOURS, cap=None, exact=None, floor=None):

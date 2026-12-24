@@ -225,7 +225,8 @@ def startup_script(hours, token, idle_min, cred):
     out.append("echo 'server is on, installing the engine...' > /var/tmp/progress")
     out.append("systemctl daemon-reload && systemctl enable --now sf-idle sf-web")
     eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
-    out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
+    out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\n[ -f /opt/mce-installed ] || { bash /tmp/install.sh && touch /opt/mce-installed; }" % (
+        eof, S.install_script().rstrip("\n"), eof))
     out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
     out.append("systemctl restart sf-web")  # self-test is manual now: run sf-variants; sf-bench by hand
     out.append("touch /var/tmp/ready")
@@ -397,13 +398,107 @@ def wait_ip(vid, timeout=240, cancel=lambda: False):
     return None
 
 
+# ------------------------------------------------------------------ fast start: a saved disk with the engine installed
+MASTER_NAME = "mce-fast-master"
+
+
+def _vols():
+    return api("GET", "/volumes") or []
+
+
+def _vloc(v):
+    loc = v.get("location")
+    if isinstance(loc, dict):
+        loc = loc.get("code")
+    return loc or v.get("location_code")
+
+
+def master():
+    """Our saved ready-to-go disk: dict(id, loc) or None."""
+    try:
+        for v in _vols():
+            if v.get("name") == MASTER_NAME and str(v.get("status", "")).lower() in ("detached", "attached", "created"):
+                return {"id": v.get("id"), "loc": _vloc(v)}
+    except VerdaError:
+        pass
+    return None
+
+
+def _wait_vol(vid, want, timeout, cancel=lambda: False):
+    """Wait until the volume has a status from 'want'. Returns True / False."""
+    t0 = time.time()
+    while time.time() - t0 < timeout and not cancel():
+        try:
+            for v in _vols():
+                if v.get("id") == vid:
+                    st = str(v.get("status", "")).lower()
+                    if st in want:
+                        return True
+                    if st in ("deleted", "deleting", "canceled"):
+                        return False
+        except VerdaError:
+            pass
+        time.sleep(2)
+    return False
+
+
+def delete_volume(vid):
+    try:
+        api("PUT", "/volumes", {"action": "delete", "id": vid, "is_permanent": True})
+    except VerdaError:
+        pass
+
+
+def clone_master(m, loc, name, timeout=100, cancel=lambda: False):
+    """Copy the saved disk (into place 'loc'). Returns the new disk id or None. The copy is deleted with its server."""
+    body = {"action": "clone", "id": m["id"], "name": name}
+    if loc and loc != m.get("loc"):
+        body["location_code"] = loc
+    r = api("PUT", "/volumes", body, timeout=30)
+    nid = r.get("id") if isinstance(r, dict) else (r[0] if isinstance(r, list) and r else r)
+    if isinstance(nid, dict):
+        nid = nid.get("id")
+    if not nid or not isinstance(nid, str):
+        return None
+    if not _wait_vol(nid, ("detached", "created"), timeout, cancel):
+        delete_volume(nid)
+        return None
+    return nid
+
+
+def save_master(instance_id, cancel=lambda: False):
+    """Delete the (installed) server but KEEP its disk, and call the disk 'mce-fast-master'. Returns True / False."""
+    inst = get_one(instance_id) or {}
+    vid = inst.get("os_volume_id")
+    if not vid:
+        for v in _vols():
+            if v.get("instance_id") == instance_id and str(v.get("name", "")).lower().find("os") >= 0:
+                vid = v.get("id")
+    if not vid:
+        return False
+    old = master()
+    api("PUT", "/instances", {"action": "delete", "id": instance_id, "volume_ids": []})
+    if not _wait_vol(vid, ("detached", "created"), 120, cancel):
+        return False
+    if old and old.get("id") != vid:
+        delete_volume(old["id"])
+    api("PUT", "/volumes", {"action": "rename", "id": vid, "name": MASTER_NAME})
+    return bool(master())
+
+
 def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu=64, budget=35, ssh_key_ids=None,
-          size="vmax", max_vcpu=100000):
+          size="vmax", max_vcpu=100000, fast=False, cheapest=False, say=lambda t: None):
     """Try the offers one after the other. Returns the new server (app shape) or raises VerdaError/None."""
     t0 = time.time()
     last = None
     seen = set()
-    for o in offers(max_price, min_vcpu, max_vcpu):
+    m = master() if fast else None
+    offs = offers(max_price, min_vcpu, max_vcpu)
+    if cheapest:
+        offs.sort(key=lambda o: (not o["spot"], o["price"]))
+    elif m:                                   # same place as the saved disk first: the copy is quicker there
+        offs.sort(key=lambda o: (o["loc"] != m.get("loc")), reverse=False)
+    for o in offs:
         if time.time() - t0 > budget:
             break
         key = (o["type"], o["loc"], o["spot"])
@@ -411,11 +506,23 @@ def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu
             continue
         seen.add(key)
         host = PREFIX + secrets.token_hex(3)
+        image, clone = pick_image(o["type"]), None
+        if m:
+            try:
+                tc = time.time()
+                clone = clone_master(m, o["loc"], "mce-clone-" + host)
+                if clone:
+                    image = clone
+                    say("Fast start: copied your saved disk in %d s." % (time.time() - tc))
+                else:
+                    say("Fast start: the disk copy did not work - using the normal start.")
+            except VerdaError as e:
+                say("Fast start: disk copy refused (%s) - using the normal start." % e.msg[:80])
+        script = startup_script(hours, web_token, idle_min, creds())
         body = {"hostname": host, "description": "My Cloud Engine", "instance_type": o["type"],
-                "image": pick_image(o["type"]), "is_spot": o["spot"],
+                "image": image, "is_spot": o["spot"],
                 "contract": "SPOT" if o["spot"] else "PAY_AS_YOU_GO",
-                "startup_script": startup_script(hours, web_token, idle_min,
-                                                 creds()),
+                "startup_script": script,
                 "tags": _tags({"app": app_tag, "sfweb": web_token, "size": size, "price": "%.4f" % o["price"],
                                "hours": hours, "idle": idle_min, "from": int(time.time()),
                                "until": int(time.time()) + hours * 3600})}
@@ -427,12 +534,16 @@ def start(hours, idle_min, web_token, max_price, app_tag, cred_ok=True, min_vcpu
             r = api("POST", "/instances", body, timeout=25)
         except VerdaError as e:
             last = e
+            if clone:
+                delete_volume(clone)
+                if "image" in e.msg.lower() or "volume" in e.msg.lower():   # the copy was not accepted: forget the fast start
+                    m = None
             if e.status == 429:
                 raise
             continue
         iid = r if isinstance(r, str) else (r or {}).get("id")
         return {"id": iid, "hostname": host, "type": o["type"], "vcpu": o["vcpu"], "loc": o["loc"],
-                "spot": o["spot"], "price": o["price"]}
+                "spot": o["spot"], "price": o["price"], "fast": bool(clone), "script": script}
     if last:
         raise last
     return None

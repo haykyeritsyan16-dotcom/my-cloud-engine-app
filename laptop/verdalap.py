@@ -54,7 +54,7 @@ def details(v):
             "region": "verda", "region_label": "Verda Cloud", "launch_ts": start}
 
 
-def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", idle_min=20, size="vmax"):
+def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", idle_min=20, size="vmax", cheapest=False, fast=True):
     """Starts the big server. Returns its details dict. Raises RuntimeError with a plain message."""
     if not configured():
         raise RuntimeError("Verda keys are missing. Put them in verda_keys.txt (line 1 Client ID, line 2 secret).")
@@ -69,7 +69,7 @@ def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", 
         token = secrets.token_hex(16)
         lo, hi, _m = verda.TIERS.get(size, verda.TIERS["vmax"])
         r = verda.start(hours, idle_min, token, _price_limit(), tag, ssh_key_ids=[kid] if kid else None, budget=60,
-                        min_vcpu=lo, max_vcpu=hi, size=size)
+                        min_vcpu=lo, max_vcpu=hi, size=size, fast=fast, cheapest=cheapest, say=say)
     except verda.VerdaError as e:
         if e.status in (401, 403):
             raise RuntimeError("Verda says the keys are wrong. Check verda_keys.txt.")
@@ -86,14 +86,28 @@ def start(hours, say, cancel=lambda: False, key_file=None, tag="mycloudengine", 
         except Exception:
             pass
         raise RuntimeError("The Verda server did not get ready. It was deleted (no cost). Try again.")
-    return details(v)
+    d = details(v)
+    d["fast"] = bool(r.get("fast"))
+    d["script"] = r.get("script")
+    d["vid"] = r["id"]
+    return d
 
 
-def wait_ready(target, ssh_cmd_prefix, say, cancel=lambda: False, timeout=600):
+def wait_ready(target, ssh_cmd_prefix, say, cancel=lambda: False, timeout=600, rescue_script=None):
     """target = 'root@ip'. Waits until the engine is installed (file /var/tmp/ready), checking over ssh."""
     t0 = time.time()
     last = ""
+    seen_progress, rescued = False, False
     while time.time() - t0 < timeout and not cancel():
+        if rescue_script and not rescued and not seen_progress and time.time() - t0 > 70:
+            # a server made from the saved disk did not run its start-up script by itself: run it from here
+            rescued = True
+            try:
+                say("Server: finishing the setup from here...")
+                subprocess.run(ssh_cmd_prefix + ["cat > /tmp/rescue.sh && (setsid nohup bash /tmp/rescue.sh > /var/tmp/rescue.log 2>&1 &)"],
+                               input=rescue_script, capture_output=True, text=True, timeout=40)
+            except Exception:
+                pass
         try:
             out = subprocess.run(ssh_cmd_prefix + ["test -f /var/tmp/ready && echo READY; cat /var/tmp/progress 2>/dev/null | tail -1"],
                                  capture_output=True, text=True, timeout=25).stdout
@@ -105,6 +119,8 @@ def wait_ready(target, ssh_cmd_prefix, say, cancel=lambda: False, timeout=600):
                 except Exception:
                     pass
                 return True
+            if out.strip():
+                seen_progress = True
             msg = out.strip().splitlines()[-1] if out.strip() else "starting..."
             if msg != last:
                 say("Server: " + msg)
@@ -125,3 +141,43 @@ def stop():
         except Exception:
             pass
     return n
+
+
+def make_fast_disk(say, cancel, key_file, ssh_prefix_for, tag="mycloudengine"):
+    """One time: start the cheapest Verda server, let it install the engine, then keep its disk as 'mce-fast-master'.
+    ssh_prefix_for(target) -> the ssh command list. Raises RuntimeError with a plain message."""
+    if not configured():
+        raise RuntimeError("Verda keys are missing.")
+    if find():
+        raise RuntimeError("A Verda server is running. Press STOP first, then try again.")
+    old = verda.master()
+    if old:
+        say("A fast-start disk already exists. I will make a fresh one and replace it.")
+    say("Starting a small Verda server to prepare the disk (costs a few cents)...")
+    d = start(1, say, cancel, key_file, tag, idle_min=0, size="vsmall", cheapest=True, fast=False)
+    target = "root@" + d["ip"]
+    say("Server %s is on. Installing the engine (about 4-6 minutes)..." % d["ip"])
+    if not wait_ready(target, ssh_prefix_for(target), say, cancel, 900):
+        try:
+            verda.delete(d["vid"])
+        except Exception:
+            pass
+        raise RuntimeError("The small server did not finish. It was deleted. Try again.")
+    say("Engine installed. Saving the disk and deleting the server...")
+    try:
+        subprocess.run(ssh_prefix_for(target) + ["systemctl stop sf-web sf-idle; rm -f /var/tmp/ready /var/tmp/progress /etc/sf-verda /etc/sf-web-token; sync"],
+                       capture_output=True, text=True, timeout=40)
+    except Exception:
+        pass
+    ok = False
+    try:
+        ok = verda.save_master(d["vid"], cancel)
+    except verda.VerdaError as e:
+        say("Verda said: %s" % e.msg)
+    if not ok:
+        try:
+            verda.delete(d["vid"])
+        except Exception:
+            pass
+        raise RuntimeError("Could not save the disk. The server was deleted. Nothing is running. Send the Activity Log to Claude.")
+    say("DONE. The next Verda start uses the saved disk (about 1-2 minutes). Nothing is running now - you are NOT paying for a server.")

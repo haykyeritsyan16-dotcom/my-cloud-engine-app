@@ -539,6 +539,11 @@ class CloudEngineApp:
         util_frame = tk.Frame(self.adv_frame)
         util_frame.pack(fill="x", pady=(0, 8))
 
+        self.btn_fast_disk = tk.Button(
+            util_frame, text="⚡ Make Verda start fast (one time)", font=("Segoe UI", 9), bg="#fef9c3", fg="#1e293b",
+            relief="groove", padx=10, pady=4, command=self.make_fast_disk_clicked)
+        self.btn_fast_disk.pack(side="left", padx=(0, 6))
+
         self.btn_check_status = tk.Button(
             util_frame,
             text="🔄 Check status",
@@ -2244,6 +2249,33 @@ class CloudEngineApp:
                                    "It deletes itself after %s hours or when the engine is idle.\n\nStart it?" % (verdalap._price_limit(), hours)):
             return
         self.execute_start_server(size, hours, source="Desktop")
+
+    def make_fast_disk_clicked(self):
+        """One time: a small Verda server installs the engine, then its disk is saved. Later Verda starts take about 1-2 minutes."""
+        if self.is_busy:
+            return
+        try:
+            import verdalap
+        except Exception as e:
+            messagebox.showerror("Verda", "Verda files are missing: %s" % e)
+            return
+        if not verdalap.configured():
+            messagebox.showwarning("Verda keys missing", "verda_keys.txt is missing in this folder.")
+            return
+        if not messagebox.askyesno("Make Verda start fast?",
+                                   "This starts a SMALL Verda server for about 6-8 minutes (a few cents), saves its disk, "
+                                   "and deletes the server.\nAfter that every Verda start is much quicker.\n\nDo it now?"):
+            return
+        self.log("\n--- Preparing the fast-start disk ---")
+
+        def task():
+            engine.cmd_make_fast_disk()
+
+        def on_done():
+            self.check_status_async(silent=True)
+            messagebox.showinfo("Fast start", "Done. The next Verda start uses the saved disk.")
+
+        self.run_worker(task, on_done, "Preparing the fast-start disk...")
 
     def stop_server_clicked(self):
         if self.hunts:
