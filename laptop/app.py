@@ -2097,7 +2097,7 @@ class CloudEngineApp:
                 self.root.after(0, lambda: self._restart_after_update(n))
         if not self.is_busy:
             threading.Thread(target=work, daemon=True).start()
-        self.root.after(2 * 3600 * 1000, self.self_update_check)
+        self.root.after(15 * 60 * 1000, self.self_update_check)
 
     def _restart_after_update(self, n):
         if self.is_busy:
