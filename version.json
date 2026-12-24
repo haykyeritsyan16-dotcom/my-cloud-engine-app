@@ -1,5 +1,5 @@
 {
- "n": 270,
+ "n": 271,
  "files": {
   "accounts.py": "85721b36697fe3249fa08de4b0f83aff97db7d1c45ef26a5f25ad8552ac527ff",
   "alerts.py": "154749885952b61be75ebf732471e096ab9dbe274d7081cf3fd939adf8cbc486",
@@ -17,14 +17,14 @@
   "mine.py": "485f3bc01875ae652914f41313729d1a91b663c43b5f6b38ad62af0b6707e51c",
   "online.py": "fb9c51850afd5ee79f4dad3589676f59cd320a7942797e6bf1bd1f1ca6506d7a",
   "openbot.py": "a91ed3aa6f8037c76b2dc5f456645f446b0572b585d03e75f70a1e8133835ffe",
-  "phone_page.html": "881a78791330fddfe51e010af4fc00ab525f278a72128527f292d459d28da6a9",
+  "phone_page.html": "4b832c3c75363215da449dbcf19a7a83eab977ba294a7346f18c27357487e1fb",
   "prepsheet.py": "922fbbdf7752a0dc3e864318e8ca9c31f330dccaf5117bc7a881df01b8df1dc5",
   "pricehist.py": "33e02c6de1ec7b61616c394b7ffec41a90b4bde464a100e046e4ae9c55f36477",
   "puz.py": "c6893557906c96da170744d35d4c0e2b8ff5fa42113dcb7bb6faad031c68a961",
   "scout.py": "eb18b3713322a7fb49395e5cdfe64b23b53d9638717baf80718c2c59c156d26d",
-  "server_setup.py": "6d2661506d14cb36c91d286e3bf680e177477a6abe5041babd7ec40e3647c55e",
+  "server_setup.py": "7afe09675031170a62f4e094d4bb349fa360da00478e5fc40796fd4221e48d0f",
   "speedmenu.py": "9b3cd32f9132867bba215f153276f697e94f46da17a87bbbac489ef46dbea4be",
   "twic.py": "bac46cd60f0a5da1fae369ec6dc3e579ced81cabdbbfef71c132bf3ef397ffc0",
-  "verda.py": "d2767a8c37ab5ec4f1909caa7d3a4bed94ead6d86a960d2ce9a7d0455d06abac"
+  "verda.py": "51626f1e0d06af0fd9e556f45fcb08982f41cf4af607a9add27838c91da17eee"
  }
 }

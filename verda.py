@@ -227,8 +227,7 @@ def startup_script(hours, token, idle_min, cred):
     eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
     out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
     out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
-    out.append("echo 'self-test: finding the fastest Stockfish setup (about 2 minutes)...' > /var/tmp/progress")
-    out.append("timeout 120 /usr/local/bin/sf-variants; timeout 600 /usr/local/bin/sf-bench; systemctl restart sf-web")
+    out.append("systemctl restart sf-web")  # self-test is manual now: run sf-variants; sf-bench by hand
     out.append("touch /var/tmp/ready")
     text = "\n".join(out) + "\n"
     if len(text) > 64000:

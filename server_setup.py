@@ -659,8 +659,6 @@ def user_data_text(hours, token=None, idle_min=20, cluster=None, leela=None):
             import verda as _v
             files += _file("/usr/local/bin/sf-bench", "0755", _v.BENCH_SCRIPT)
             files += _file("/usr/local/bin/sf-variants", "0755", _v.VARIANTS_SCRIPT)
-            install += ("  - [bash, -c, 'echo \"self-test: finding the fastest Stockfish setup (about 2 minutes)...\" > /var/tmp/progress']\n"
-                        "  - [bash, -c, 'timeout 120 /usr/local/bin/sf-variants; timeout 600 /usr/local/bin/sf-bench']\n")
         except Exception:
             pass
     if leela is not None:
