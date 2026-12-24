@@ -374,7 +374,8 @@ def start_plan(board, key, floor=None, mult=None, maxp=None):
     a smaller backup level only at its usual price."""
     levels = {r["key"]: r for r in board["levels"]}
     if key == "tournament":
-        keys = [k for k in ORDER if BY_KEY[k][3] <= TOURNAMENT_LIMIT and engine_of(k) == "stockfish"]
+        keys = [k for k in ORDER if BY_KEY[k][3] <= TOURNAMENT_LIMIT and engine_of(k) == "stockfish"
+                and k not in ("double", "pair")]          # DOUBLE and PAIR are never available: not in the tournament pick
         cap = TOURNAMENT_LIMIT
         # fastest that is free first, then the others
         if floor in ORDER:                       # "the slowest I accept": no level below it

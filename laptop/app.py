@@ -1714,7 +1714,7 @@ class CloudEngineApp:
                 self.watch.discard(k)
                 self.root.after(100, lambda r=r: self.watch_alarm(r))
             if (best is None and st in ("free", "maybe") and r["limit"] <= 1.20 and r["price"] <= 1.20
-                    and engine.speedmenu.engine_of(k) == "stockfish"):
+                    and engine.speedmenu.engine_of(k) == "stockfish" and k not in ("double", "pair")):
                 best = r
         if best:
             self.btn_start_tournament.config(text="⚡ TOURNAMENT — fastest free server now\nnow: %s %s  $%.2f/h"
