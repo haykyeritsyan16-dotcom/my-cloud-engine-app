@@ -36,6 +36,8 @@ for line in sys.stdin:
         if not LEELA:
             p.stdin.write("setoption name Threads value %d\n" % threads)
             p.stdin.write("setoption name Hash value %d\n" % hash_mb)
+            if os.path.exists("/etc/sf-numa"):
+                p.stdin.write("setoption name NumaPolicy value %s\n" % open("/etc/sf-numa").read().strip())
         p.stdin.write("setoption name UCI_ShowWDL value true\n")       # win / draw / loss chances
         if os.path.exists("/var/tmp/tb_ready"):                      # perfect endgames (5 pieces)
             p.stdin.write("setoption name SyzygyPath value /opt/syzygy\n")
@@ -111,6 +113,8 @@ class Engine:
         if not os.path.exists("/etc/sf-leela"):
             self.send("setoption name Threads value %d" % THREADS)
             self.send("setoption name Hash value %d" % HASH)
+            if os.path.exists("/etc/sf-numa"):
+                self.send("setoption name NumaPolicy value %s" % open("/etc/sf-numa").read().strip())
         self.send("setoption name UCI_ShowWDL value true")
         self.tb = False
         self.sync()
