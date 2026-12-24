@@ -1474,8 +1474,8 @@ class CloudEngineApp:
                 b = tk.Menubutton(f, text=title, font=("Segoe UI", 14, "bold"), bg=bg, fg="#ffffff", activebackground=abg,
                                   activeforeground="#ffffff", relief="raised", bd=3, pady=14, cursor="hand2")
                 vm = tk.Menu(b, tearoff=0)
-                for k, label in (("vmax", "VERDA 360 - biggest (about 290-450 MN/s)"), ("vhalf", "VERDA 180 - big (about 250 MN/s)"),
-                                 ("vmid", "VERDA 120 - medium (about 100 MN/s)"), ("vsmall", "VERDA 64 - small (about 50 MN/s)")):
+                for k, label in (("vmax", "VERDA 360 - biggest (about 290 MN/s)"), ("vhalf", "VERDA 180 - big (about 165 MN/s)"),
+                                 ("vmid", "VERDA 120 - medium (about 90 MN/s)"), ("vsmall", "VERDA 64 - small (about 45 MN/s)")):
                     vm.add_command(label=label, command=lambda k=k: self.start_verda_clicked(k))
                 b["menu"] = vm
                 self.btn_verda = b
@@ -1490,7 +1490,18 @@ class CloudEngineApp:
             tk.Label(f, textvariable=v, font=("Segoe UI", 9), fg="#334155", justify="left", anchor="w",
                      wraplength=160).pack(fill="x", pady=(3, 0))
         opt = tk.Frame(sp)
-        opt.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        self.best_frame = tk.Frame(sp)
+        self.best_frame.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        for c in range(3):
+            self.best_frame.columnconfigure(c, weight=1, uniform="b")
+        self.best_btns = []
+        for c in range(3):
+            b = tk.Button(self.best_frame, text="checking...", font=("Segoe UI", 9, "bold"), bg="#f1f5f9", fg="#0f172a",
+                          activebackground="#e2e8f0", relief="groove", bd=2, pady=5, cursor="hand2", wraplength=200, justify="center",
+                          command=lambda: None)
+            b.grid(row=0, column=c, sticky="nsew", padx=(0 if c == 0 else 3, 0 if c == 2 else 3))
+            self.best_btns.append(b)
+        opt.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         tk.Label(opt, text="Slowest I accept:", font=("Segoe UI", 10, "bold"), fg="#334155").pack(side="left")
         saved = self.money.d.get("floor", "medium")
         cur = next((t for t, k in self.FLOORS if k == saved), self.FLOORS[0][0])
@@ -1505,7 +1516,7 @@ class CloudEngineApp:
                                                                     self.money.save()))
         kc.pack(side="left")
         row2 = tk.Frame(sp)
-        row2.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        row2.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.adv_open = False
         self.adv_btn = tk.Button(row2, text="Advanced ▸   price list, exact server, DOUBLE, Leela brain", font=("Segoe UI", 9, "bold"),
                                  relief="groove", padx=8, pady=3, command=self.toggle_advanced)
@@ -1534,6 +1545,11 @@ class CloudEngineApp:
         if not board or not hasattr(self, "simple_vars"):
             return
         rows = {r["key"]: r for r in board["levels"]}
+        self.last_board = board
+        try:
+            self.update_best_strip()
+        except Exception:
+            pass
         order = engine.speedmenu.ORDER
         floor = self.floor_key()
         mx = engine.USER_MAX[0]
@@ -2132,7 +2148,55 @@ class CloudEngineApp:
         threading.Thread(target=work, daemon=True).start()
         self.root.after(5 * 60 * 1000, self.refresh_verda_prices)
 
+    def update_best_strip(self):
+        """Middle of the main screen: every FREE server (AWS + Verda mixed) with price and speed. Busy ones are not shown."""
+        L = engine.speedmenu
+        cands = []                                           # (source, key, name, $/h, MN/s, estimate?)
+        board = getattr(self, "last_board", None)
+        for r in (board or {}).get("levels", []):
+            k = r["key"]
+            if L.engine_of(k) != "stockfish" or L.COUNT.get(k, 1) > 1 or k in ("double", "pair"):
+                continue
+            if r.get("status") == "free" and r.get("price") and L.level_min(k) > 0:
+                cands.append(("aws", k, r["name"], r["price"], L.level_min(k), True))
+        for k, v in (getattr(self, "verda_info", None) or {}).items():
+            if v.get("free") is not False:
+                cands.append(("verda", k, v["name"], v["price"], v["mns"], k != "vmax"))
+        cands.sort(key=lambda c: -c[4])
+        for w in self.best_frame.winfo_children():
+            w.destroy()
+        self.best_btns = []
+        if not cands:
+            tk.Label(self.best_frame, text="No free server found right now (checking...)", fg="#64748b", font=("Segoe UI", 9)).grid(row=0, column=0)
+            return
+        tags = {}
+        tags[id(max(cands, key=lambda c: c[4]))] = "⚡ fastest"
+        tags.setdefault(id(max(cands, key=lambda c: c[4] / c[3])), "💰 best value")
+        cols = 3
+        for c in range(cols):
+            self.best_frame.columnconfigure(c, weight=1, uniform="b")
+        for n, c in enumerate(cands[:9]):
+            src, k, name, price, mns, est = c
+            name = name.replace("🧠 ", "")
+            tag = tags.get(id(c), "")
+            b = tk.Button(self.best_frame, text="%s\n$%.2f/h  %s%s kN/s%s" % (name, price, "~" if est else "", "{:,}".format(int(mns * 1000)), ("\n" + tag) if tag else ""),
+                          font=("Segoe UI", 9, "bold"), bg="#ecfdf5" if tag else "#f1f5f9", fg="#0f172a", activebackground="#d1fae5",
+                          relief="groove", bd=2, pady=4, cursor="hand2", justify="center",
+                          state="disabled" if self.is_busy else "normal",
+                          command=(lambda k=k: self.start_verda_clicked(k)) if src == "verda" else (lambda k=k: self.start_server_clicked(k)))
+            b.grid(row=n // cols, column=n % cols, sticky="nsew", padx=2, pady=2)
+            self.best_btns.append(b)
+
     def _paint_verda(self, rows, free):
+        try:
+            self.verda_info = {k: {"name": r["name"], "price": r["price"], "mns": int(r["speed"].split("~")[1].split(" ")[0]),
+                                   "free": (free.get(k) if free else None)} for k, r in rows.items()}
+        except Exception:
+            pass
+        try:
+            self.update_best_strip()
+        except Exception:
+            pass
         try:
             menu = self.btn_verda.nametowidget(self.btn_verda["menu"])
             lines = []
