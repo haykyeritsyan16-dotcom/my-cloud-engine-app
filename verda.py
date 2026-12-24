@@ -214,7 +214,7 @@ def startup_script(hours, token, idle_min, cred):
              ("/usr/local/bin/sf-web", "755", S.SF_WEB), ("/etc/sf-web-token", "600", token),
              ("/etc/systemd/system/sf-web.service", "644", S.SF_WEB_SERVICE),
              ("/usr/local/bin/sf-tb-get", "755", S.TB_GET), ("/usr/local/bin/sf-die", "755", die),
-             ("/usr/local/bin/sf-bench", "755", BENCH_SCRIPT),
+             ("/usr/local/bin/sf-bench", "755", BENCH_SCRIPT), ("/usr/local/bin/sf-variants", "755", VARIANTS_SCRIPT),
              ("/etc/sf-verda", "600", json.dumps({"id": cred[0], "secret": cred[1], "base": BASE}))]
     out = ["#!/bin/bash", "rm -f /var/tmp/ready /var/tmp/progress /var/tmp/built /var/tmp/sfweb_active"]
     for i, (path, mode, content) in enumerate(files):
@@ -227,8 +227,8 @@ def startup_script(hours, token, idle_min, cred):
     eof = "MCE_EOF_INSTALL_" + secrets.token_hex(4)
     out.append("cat > /tmp/install.sh <<'%s'\n%s\n%s\nbash /tmp/install.sh" % (eof, S.install_script().rstrip("\n"), eof))
     out.append("systemd-run --unit=sf-tb --no-block /usr/local/bin/sf-tb-get")
-    out.append("echo 'self-test: finding the fastest thread count (about 1 minute)...' > /var/tmp/progress")
-    out.append("/usr/local/bin/sf-bench; systemctl restart sf-web")
+    out.append("echo 'self-test: finding the fastest Stockfish setup (about 2 minutes)...' > /var/tmp/progress")
+    out.append("timeout 120 /usr/local/bin/sf-variants; timeout 600 /usr/local/bin/sf-bench; systemctl restart sf-web")
     out.append("touch /var/tmp/ready")
     text = "\n".join(out) + "\n"
     if len(text) > 64000:
@@ -236,24 +236,105 @@ def startup_script(hours, token, idle_min, cred):
     return text
 
 
+VARIANTS_SCRIPT = r'''#!/usr/bin/env python3
+# Downloads the official Stockfish builds that fit THIS cpu (to /opt/sfv/<name>/stockfish) so the self-test can pick the fastest.
+import json, os, re, subprocess, sys, tarfile, tempfile, urllib.request
+if os.uname().machine != "x86_64":
+    sys.exit(0)
+flags = ""
+try:
+    flags = open("/proc/cpuinfo").read().split("flags", 1)[1].split("\n", 1)[0]
+except Exception:
+    pass
+fl = set(flags.replace(":", " ").split())
+avx512 = {"avx512f", "avx512bw", "avx512dq", "avx512vl"} <= fl
+want = []
+if avx512:
+    if "avx512_vnni" in fl: want += ["avx512icl", "vnni512"]
+    want += ["avx512"]
+if "avx_vnni" in fl: want += ["avxvnni"]
+want += ["bmi2"]
+want = want[:4]
+try:
+    d = json.load(urllib.request.urlopen(urllib.request.Request("https://api.github.com/repos/official-stockfish/Stockfish/releases/latest", headers={"User-Agent": "mce"}), timeout=20))
+except Exception:
+    sys.exit(0)
+assets = [(a["name"].lower(), a["browser_download_url"]) for a in d.get("assets", []) if ".tar" in a["name"].lower() and ("ubuntu" in a["name"].lower() or "linux" in a["name"].lower()) and "x86-64" in a["name"].lower()]
+os.makedirs("/opt/sfv", exist_ok=True)
+for k in want:
+    pick = [u for n, u in assets if re.search(r"x86-64-" + k + r"\.tar", n)]
+    if not pick:
+        continue
+    try:
+        tmp = tempfile.mkdtemp()
+        f = os.path.join(tmp, "p.tar")
+        urllib.request.urlretrieve(pick[0], f)
+        with tarfile.open(f) as t:
+            t.extractall(tmp)
+        bins = [os.path.join(r, x) for r, _, fs in os.walk(tmp) for x in fs if x.startswith("stockfish-") and "." not in x]
+        if not bins:
+            continue
+        dst = "/opt/sfv/" + k
+        os.makedirs(dst, exist_ok=True)
+        os.replace(bins[0], dst + "/stockfish"); os.chmod(dst + "/stockfish", 0o755)
+        ok = subprocess.run([dst + "/stockfish"], input="uci\nquit\n", capture_output=True, text=True, timeout=20).stdout
+        if "uciok" not in ok:
+            os.remove(dst + "/stockfish")
+    except Exception:
+        pass
+'''
+
 BENCH_SCRIPT = r'''#!/bin/bash
-# Self-test: tries a few thread counts with Stockfish's own benchmark and keeps the fastest (written to /etc/sf-threads).
-SF=${SF:-/usr/local/bin/stockfish}
-LIMIT=${LIMIT:-60000000}
+# Self-test (about 2 minutes on a big server). Stockfish's own benchmark, 0.4 s per position, tries:
+#   1) the Stockfish builds that fit this CPU      -> keeps the fastest build
+#   2) the NUMA setting (only if the server has 2+ memory nodes)
+#   3) three thread counts
+# and keeps the fastest of everything. Result: /etc/sf-threads, /etc/sf-numa, /usr/local/bin/stockfish, /var/tmp/bench.txt
+SF0=${SF:-/usr/local/bin/stockfish}
+MT=${MT:-400}
 OUT=${OUT:-/var/tmp/bench.txt}
+VDIR=${VDIR:-/opt/sfv}
 N=$(nproc)
-[ -x "$SF" ] || exit 0
+[ -x "$SF0" ] || exit 0
 : > "$OUT"
-best=0; bt=$((N - 1)); [ "$bt" -lt 1 ] && bt=1
-for T in $((N - 1)) $((N * 3 / 4)) $((N / 2)); do
-  [ "$T" -lt 1 ] && continue
-  nps=$(timeout 90 "$SF" bench 4096 "$T" "$LIMIT" default nodes 2>&1 | grep -i 'Nodes/second' | tr -dc '0-9\n' | head -1)
-  echo "$T threads: ${nps:-failed} nodes/second" >> "$OUT"
-  if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; bt=$T; fi
+run() {   # run <binary> <threads> [numa policy]
+  local sf=$1 t=$2 pol=$3 inp="bench 4096 $2 $MT default movetime\nquit\n"
+  [ -n "$pol" ] && inp="setoption name NumaPolicy value $pol\n$inp"
+  printf "$inp" | timeout 120 "$sf" 2>&1 | grep -i 'Nodes/second' | tr -dc '0-9\n' | head -1
+}
+T0=$((N - 1)); [ "$T0" -lt 1 ] && T0=1
+best=0; BSF=$SF0; BT=$T0; BPOL=""
+# 1) builds
+cands="$SF0"; for f in "$VDIR"/*/stockfish; do [ -x "$f" ] && cands="$cands $f"; done
+for sf in $cands; do
+  nps=$(run "$sf" "$T0")
+  echo "build $(basename $(dirname $sf))/$(basename $sf) @ $T0 threads: ${nps:-failed}" >> "$OUT"
+  if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; BSF=$sf; fi
 done
-echo "best: $bt threads, $((best / 1000000)) MN/s" >> "$OUT"
-[ -n "${NOWRITE:-}" ] || echo "$bt" > /etc/sf-threads
-echo "Self-test done: $((best / 1000000)) MN/s with $bt threads" > /var/tmp/progress
+# 2) NUMA (only when the OS reports more than one memory node and this Stockfish knows the option)
+nodes=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)
+if [ "$nodes" -ge 2 ] && printf 'uci\nquit\n' | "$BSF" 2>/dev/null | grep -q NumaPolicy; then
+  for pol in none system; do
+    nps=$(run "$BSF" "$T0" "$pol")
+    echo "numa policy $pol ($nodes nodes): ${nps:-failed}" >> "$OUT"
+    if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; BPOL=$pol; fi
+  done
+fi
+# 3) threads
+for T in $((N * 3 / 4)) $((N / 2)); do
+  [ "$T" -lt 1 ] && continue
+  [ "$T" = "$T0" ] && continue
+  nps=$(run "$BSF" "$T" "$BPOL")
+  echo "$T threads: ${nps:-failed}" >> "$OUT"
+  if [ -n "$nps" ] && [ "$nps" -gt "$best" ]; then best=$nps; BT=$T; fi
+done
+echo "best: $(basename $(dirname $BSF)) build, $BT threads, numa=${BPOL:-default}, $((best / 1000000)) MN/s" >> "$OUT"
+if [ -z "${NOWRITE:-}" ]; then
+  echo "$BT" > /etc/sf-threads
+  if [ -n "$BPOL" ]; then echo "$BPOL" > /etc/sf-numa; else rm -f /etc/sf-numa; fi
+  if [ "$BSF" != "$SF0" ]; then cp -f "$SF0" /usr/local/bin/stockfish.orig; install -m755 "$BSF" /usr/local/bin/stockfish; fi
+fi
+echo "Self-test done: $((best / 1000000)) MN/s ($(basename $(dirname $BSF)) build, $BT threads, numa ${BPOL:-default})" > ${PROGRESS:-/var/tmp/progress}
 '''
 
 DIE_SCRIPT = r'''#!/usr/bin/env python3
