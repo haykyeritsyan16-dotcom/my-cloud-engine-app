@@ -1,6 +1,6 @@
 """Laptop self-update: looks at the public GitHub repo (folder laptop/) and replaces the app files when a newer
 version is published. Your own files (keys, settings, ssh_key, logs) are never touched."""
-import hashlib, json, os, sys, tempfile, urllib.request
+import hashlib, json, os, sys, tempfile, time, urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 RAW = "https://raw.githubusercontent.com/haykyeritsyan16-dotcom/my-cloud-engine-app/main/laptop/"
@@ -17,7 +17,7 @@ def local_version():
 
 
 def _get(name, timeout=15):
-    req = urllib.request.Request(RAW + name, headers={"User-Agent": "mce-laptop", "Cache-Control": "no-cache"})
+    req = urllib.request.Request("%s%s?t=%d" % (RAW, name, int(time.time())), headers={"User-Agent": "mce-laptop", "Cache-Control": "no-cache"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
