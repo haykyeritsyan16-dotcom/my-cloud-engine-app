@@ -527,8 +527,8 @@ def api_prices(q):
     except Exception as e:
         print("price history skipped:", repr(e)[:120])
     try:
-        for vr in verda_rows():
-            levels.append(dict(vr))
+        vrs = [dict(vr) for vr in verda_rows()]
+        levels[0:0] = vrs                     # the Verda lines go to the top of the list, where they are easy to see
     except Exception as e:
         print("verda row skipped:", repr(e)[:120])
     return {"levels": levels, "age": int(time.time() - b["time"]), "refreshing": bool(refreshing)}
@@ -1040,7 +1040,10 @@ def verda_rows():
     """Menu lines for the Verda machines (empty when Verda is not connected)."""
     import verda
     if not verda.configured():
-        return []
+        # not connected: show ONE visible line, so it is clear why Verda is missing (tapping it explains)
+        return [{"key": "vmax", "name": "VERDA 360 (not connected)", "speed": "~290 MN/s - the two Verda keys are missing in the Lambda",
+                 "limit": verda_max_price(), "count": 1, "now": None, "good": False, "good_cap": verda_max_price(),
+                 "status": "maybe", "price": 1.73, "place": "Verda Cloud", "region": "verda", "score": 5}]
     if time.time() - _vrow["t"] > 600:
         _vrow["t"] = time.time()
         rows = []
@@ -1055,7 +1058,7 @@ def verda_rows():
             _vrow["v"] = rows
         elif _vrow["v"] is None:
             _vrow["t"] = 0
-            return [{"key": "vmax", "name": "VERDA 360", "speed": "~450 MN/s", "limit": verda_max_price(), "count": 1, "now": None,
+            return [{"key": "vmax", "name": "VERDA 360", "speed": "~290 MN/s", "limit": verda_max_price(), "count": 1, "now": None,
                      "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": 1.73, "place": "Verda Cloud",
                      "region": "verda", "score": 5}]
     return _vrow["v"] or []
@@ -1184,6 +1187,40 @@ def _open(url, accept, tok):
 
 
 _cool = {}      # host -> time until which Lichess said "too many requests"
+_stale_w = {}   # url -> last time a copy was saved to S3
+
+
+def _stale_key(url):
+    import hashlib
+    return "webcache/" + hashlib.sha1(url.encode()).hexdigest()[:20]
+
+
+def _keep_copy(url, data):
+    """Broadcast lists are saved to S3 (at most every 2 minutes per page), so a restarted server can still show them
+    when Lichess says 'too many requests'. The big live PGN pages are not saved."""
+    if "/api/broadcast" not in url or url.endswith(".pgn") or len(data) > 900000:
+        return
+    if time.time() - _stale_w.get(url, 0) < 120:
+        return
+    _stale_w[url] = time.time()
+    try:
+        import twic
+        twic.put_json(_bk(), _stale_key(url), {"t": int(time.time()), "d": data})
+    except Exception as e:
+        print("copy not saved:", repr(e)[:100])
+
+
+def _old_copy(url, max_age=3 * 86400):
+    if "/api/broadcast" not in url or url.endswith(".pgn"):
+        return None
+    try:
+        import twic
+        v = twic.get_json(_bk(), _stale_key(url), None)
+        if v and time.time() - v.get("t", 0) < max_age:
+            return v.get("d")
+    except Exception as e:
+        print("old copy not read:", repr(e)[:100])
+    return None
 
 
 def web_get(url, ttl, accept="application/json"):
@@ -1195,6 +1232,9 @@ def web_get(url, ttl, accept="application/json"):
     if _cool.get(host, 0) > time.time():
         if hit:
             return hit[1]       # resting after a 429: show the last good answer, do not ask again
+        old_copy = _old_copy(url)
+        if old_copy:
+            return old_copy
         raise UserError("Lichess says: too many requests. Please wait one minute.")
     tok = os.environ.get("LICHESS_TOKEN", "").strip() if _wants_token(url) else ""
     try:
@@ -1214,6 +1254,9 @@ def web_get(url, ttl, accept="application/json"):
             _cool[host] = time.time() + 65
             if hit:
                 return hit[1]   # old data is better than an error
+            old_copy = _old_copy(url)
+            if old_copy:
+                return old_copy
             raise UserError("Lichess says: too many requests. Please wait one minute.")
         if e.code == 404:
             raise UserError("Not found on Lichess.")
@@ -1225,6 +1268,7 @@ def web_get(url, ttl, accept="application/json"):
     if len(_web_cache) > 400:
         _web_cache.clear()
     _web_cache[url] = (time.time(), data)
+    _keep_copy(url, data)
     return data
 
 
@@ -1506,7 +1550,7 @@ def api_bc_tour(q):
     tid = q.get("id", "")
     if not ID_OK.match(tid):
         raise UserError("Bad event id.")
-    d = json.loads(web_get(LICHESS + "/api/broadcast/" + tid, 60))
+    d = json.loads(web_get(LICHESS + "/api/broadcast/" + tid, 180))
     rounds = [{"id": r.get("id"), "name": r.get("name", ""), "ongoing": bool(r.get("ongoing")),
                "finished": bool(r.get("finished") or r.get("finishedAt")), "startsAt": r.get("startsAt")} for r in d.get("rounds", [])]
     return {"name": (d.get("tour") or {}).get("name", ""), "rounds": rounds}
