@@ -1,5 +1,5 @@
 {
- "n": 272,
+ "n": 273,
  "files": {
   "accounts.py": "85721b36697fe3249fa08de4b0f83aff97db7d1c45ef26a5f25ad8552ac527ff",
   "alerts.py": "154749885952b61be75ebf732471e096ab9dbe274d7081cf3fd939adf8cbc486",
@@ -13,11 +13,11 @@
   "fastidx.py": "e70b65ff0b7aee26758495efbfbc8ecb520390fddaba5420aa28bf455e5681ef",
   "fide.py": "57af42daacad3f027d070a1678d5cb8dfda70d72351008f5d75698549ceebb21",
   "jobs.py": "6737c9b1f1bdef0de923cdd2fcade13be4a6d8c773a8f1defa52b15ab18332cb",
-  "lambda_function.py": "150a0631d29b3966e42cfa82c669d94acfb49642e6eea4d1d963f4e7d7b1ac8b",
+  "lambda_function.py": "b7c7f12e1ed59dd10afa822b3e81baf0495b4468eab35ea2667997c80bf0c0b8",
   "mine.py": "485f3bc01875ae652914f41313729d1a91b663c43b5f6b38ad62af0b6707e51c",
   "online.py": "fb9c51850afd5ee79f4dad3589676f59cd320a7942797e6bf1bd1f1ca6506d7a",
   "openbot.py": "a91ed3aa6f8037c76b2dc5f456645f446b0572b585d03e75f70a1e8133835ffe",
-  "phone_page.html": "60f4ccf7117c41977c376c1aa631f46e108df5fe8c5be01a2aef357b4a62c254",
+  "phone_page.html": "9cb67342ddc2bfafadd237e8e5b4b6b99859ade9c77598fb525002716a2cb434",
   "prepsheet.py": "922fbbdf7752a0dc3e864318e8ca9c31f330dccaf5117bc7a881df01b8df1dc5",
   "pricehist.py": "33e02c6de1ec7b61616c394b7ffec41a90b4bde464a100e046e4ae9c55f36477",
   "puz.py": "c6893557906c96da170744d35d4c0e2b8ff5fa42113dcb7bb6faad031c68a961",

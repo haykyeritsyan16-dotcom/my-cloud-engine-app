@@ -2658,6 +2658,7 @@ def twic_region():
 def lambda_handler(event, context):
     try:
         import selfupdate                       # v259: the app updates itself from GitHub (never breaks a request)
+        selfupdate.EVERY = 30                   # v273: look every 30 s (was 4 min), so new versions arrive in about 1 minute
         selfupdate.maybe(globals())
     except Exception as e:
         print("selfupdate skipped:", repr(e)[:150])
