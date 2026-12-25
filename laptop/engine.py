@@ -1457,6 +1457,43 @@ def exact_plan(board, exact):
             for o in (lv.get("offers") or []) + (lv.get("more") or []) if o[3] == exact["type"] and o[1] == exact["region"] and (not lim or o[0] <= lim)]
 
 
+def cmd_bench_ultra(size="ultra"):
+    """One-click test: start the ULTRA server, measure real speed on all cores, print it, stop the server."""
+    CANCEL.clear()
+    say("ULTRA test: starting the server, measuring, then deleting it (about 10-15 minutes, about $0.30-0.50).")
+    try:
+        cmd_start(size, 1)
+        target = open(IP_FILE).read().strip() if os.path.exists(IP_FILE) else ""
+        if not target:
+            fail("The server did not start. Nothing to measure.")
+        info = {}
+        try:
+            info = json.load(open(INFO_FILE))
+        except Exception:
+            pass
+        say("Server type: %s" % info.get("instance_type", "?"))
+        cmd = ("echo CPU $(lscpu | grep -m1 'Model name' | cut -d: -f2); echo CORES $(nproc); "
+               "echo NUMA $(lscpu | grep -m1 'NUMA node(s)' | cut -d: -f2); "
+               "pkill -f '^/usr/local/bin/stockfish' 2>/dev/null; sleep 1; "
+               "if [ -x /usr/local/bin/sf-bench ]; then /usr/local/bin/sf-bench >/dev/null 2>&1; cat /var/tmp/bench.txt; "
+               "else N=$(nproc); printf \"setoption name Threads value $((N-1))\\nsetoption name Hash value 4096\\nbench 4096 $((N-1)) 400 default movetime\\nquit\\n\" "
+               "| /usr/local/bin/stockfish 2>&1 | grep -i 'Nodes/second'; fi")
+        say("Measuring on all cores (about 2-3 minutes)...")
+        r = subprocess.run(ssh_args(target) + [cmd], capture_output=True, text=True, timeout=600)
+        out = (r.stdout or "").strip()
+        if not out:
+            say("No numbers came back. %s" % (r.stderr or "").strip()[-300:])
+        for line in out.splitlines():
+            say("  " + line.strip())
+        say("Compare with Verda 360: 306 MN/s. Send these lines to Claude.")
+    finally:
+        say("Deleting the test server...")
+        try:
+            cmd_stop()
+        except Exception as e:
+            say("STOP PROBLEM: %s - press STOP ALL now!" % e)
+
+
 def cmd_start_verda(hours=DEFAULT_HOURS, size="vmax"):
     """VERDA: one big server (about 360 cores) from verda.com. Needs verda_keys.txt."""
     import verdalap

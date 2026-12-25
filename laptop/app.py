@@ -544,6 +544,11 @@ class CloudEngineApp:
             relief="groove", padx=10, pady=4, command=self.make_fast_disk_clicked)
         self.btn_fast_disk.pack(side="left", padx=(0, 6))
 
+        self.btn_bench_ultra = tk.Button(
+            util_frame, text="🧪 Test ULTRA speed (about $0.40)", font=("Segoe UI", 9), bg="#fef9c3", fg="#1e293b",
+            relief="groove", padx=10, pady=4, command=self.bench_ultra_clicked)
+        self.btn_bench_ultra.pack(side="left", padx=(0, 6))
+
         self.btn_check_status = tk.Button(
             util_frame,
             text="🔄 Check status",
@@ -2276,6 +2281,25 @@ class CloudEngineApp:
             messagebox.showinfo("Fast start", "Done. The next Verda start uses the saved disk.")
 
         self.run_worker(task, on_done, "Preparing the fast-start disk...")
+
+    def bench_ultra_clicked(self):
+        """Starts ULTRA, measures its real speed, deletes it."""
+        if self.is_busy:
+            return
+        if not messagebox.askyesno("Test ULTRA speed?",
+                                   "This starts one ULTRA server (192 cores), measures its real speed for 2-3 minutes, "
+                                   "and deletes it.\nTotal about 10-15 minutes and about $0.30-0.50.\n\nDo it now?"):
+            return
+        self.log("\n--- ULTRA speed test ---")
+
+        def task():
+            engine.cmd_bench_ultra()
+
+        def on_done():
+            self.check_status_async(silent=True)
+            messagebox.showinfo("ULTRA test", "Done. Send me the log lines. The server is deleted.")
+
+        self.run_worker(task, on_done, "Testing ULTRA...")
 
     def stop_server_clicked(self):
         if self.hunts:
