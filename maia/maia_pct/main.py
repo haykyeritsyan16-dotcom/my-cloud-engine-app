@@ -60,19 +60,19 @@ class PctEngine(U.Maia3UCIEngine):
         self._ev = None
         self._thread = None
 
-    def _lines(self, top_moves, depth, ms):
+    def _lines(self, top_moves, depth, ms, sign=1):
         out = []
         for rank, item in enumerate(top_moves, start=1):
-            pct = int(round(float(item["policy"]) * 100))
+            pct = sign * int(round(float(item["policy"]) * 100))
             out.append("info depth %d seldepth %d multipv %d score cp %d nodes %d nps %d time %d pv %s"
                        % (depth, depth, rank, pct, depth * 1000, 100000, ms, item["move"].uci()))
         return out
 
-    def _stream(self, top_moves, t0, ev):
+    def _stream(self, top_moves, t0, ev, sign=1):
         depth = 9
         while not ev.wait(0.4) and depth < 400:
             ms = int((time.time() - t0) * 1000)
-            for out in self._lines(top_moves, depth, ms):
+            for out in self._lines(top_moves, depth, ms, sign):
                 emit(out)
             depth += 1
 
@@ -90,8 +90,10 @@ class PctEngine(U.Maia3UCIEngine):
         t0 = time.time()
         move, top_moves = self.score_moves()
         ms = max(1, int((time.time() - t0) * 1000))
+        # ChessBase shows scores from White's point of view; flip the sign when Black is to move so the percentage always reads positive
+        sign = -1 if self.board.turn is False else 1
         for depth in range(1, 9):
-            for out in self._lines(top_moves, depth, ms + depth):
+            for out in self._lines(top_moves, depth, ms + depth, sign):
                 emit(out)
                 if depth == 8:
                     log(">> " + out)
@@ -103,7 +105,7 @@ class PctEngine(U.Maia3UCIEngine):
             self.pending_search = True
             if top_moves:
                 self._ev = threading.Event()
-                self._thread = threading.Thread(target=self._stream, args=(top_moves, t0, self._ev), daemon=True)
+                self._thread = threading.Thread(target=self._stream, args=(top_moves, t0, self._ev, sign), daemon=True)
                 self._thread.start()
             return
         self.print_bestmove(move)
