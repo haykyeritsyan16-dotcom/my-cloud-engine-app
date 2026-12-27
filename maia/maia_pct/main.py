@@ -171,6 +171,10 @@ class PctEngine(U.Maia3UCIEngine):
 
     def _lines(self, top_moves, depth, ms, sign=1):
         out = []
+        if not os.environ.get("MAIA_CB_LINES"):
+            # quiet mode (default): ChessBase's own engine panel stays empty; the percentages are in the small window
+            out.append("info depth %d seldepth %d nodes %d nps %d time %d" % (depth, depth, depth * 1000, 100000, ms))
+            return out
         for rank, item in enumerate(top_moves, start=1):
             p = int(round(float(item["policy"]) * 100))
             pct = p * 100          # fallback: 46% -> 46.00 in pawn units
