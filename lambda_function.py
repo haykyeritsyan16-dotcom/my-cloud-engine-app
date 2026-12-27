@@ -1553,7 +1553,38 @@ def api_bc_tour(q):
     d = json.loads(web_get(LICHESS + "/api/broadcast/" + tid, 180))
     rounds = [{"id": r.get("id"), "name": r.get("name", ""), "ongoing": bool(r.get("ongoing")),
                "finished": bool(r.get("finished") or r.get("finishedAt")), "startsAt": r.get("startsAt")} for r in d.get("rounds", [])]
-    return {"name": (d.get("tour") or {}).get("name", ""), "rounds": rounds}
+    tour = d.get("tour") or {}
+    grp = d.get("group")
+    gname, gtours = "", []
+    if isinstance(grp, dict):
+        gname = grp.get("name", "")
+        gtours = [{"id": t.get("id"), "name": t.get("name", ""), "active": bool(t.get("active")), "live": bool(t.get("live"))}
+                  for t in (grp.get("tours") or []) if isinstance(t, dict) and t.get("id")]
+    elif isinstance(grp, str):
+        gname = grp
+    info = tour.get("info") or {}
+    return {"name": tour.get("name", ""), "rounds": rounds, "id": tour.get("id", tid),
+            "group": gname, "groupTours": gtours, "defaultRoundId": d.get("defaultRoundId"),
+            "info": {k: info.get(k, "") for k in ("format", "tc", "location", "website", "standings", "players", "timeZone")},
+            "dates": tour.get("dates") or [], "image": tour.get("image", ""), "tier": tour.get("tier"),
+            "description": (tour.get("description") or "")[:1200]}
+
+
+def api_bc_players(q):
+    """The Players tab of a broadcast (rank, score, rating, performance)."""
+    tid = q.get("id", "")
+    if not ID_OK.match(tid):
+        raise UserError("Bad event id.")
+    d = json.loads(web_get(LICHESS + "/broadcast/" + tid + "/players", 120))
+    out = []
+    for p in d if isinstance(d, list) else []:
+        perf = (p.get("performances") or {})
+        pv = next(iter(perf.values()), None) if perf else None
+        diff = next(iter((p.get("ratingDiffs") or {}).values()), None)
+        out.append({"rank": p.get("rank"), "name": p.get("name", "?"), "title": p.get("title", ""), "fed": p.get("fed", ""),
+                    "rating": p.get("rating"), "score": p.get("score"), "played": p.get("played"),
+                    "perf": (pv or {}).get("rating"), "diff": diff, "fide": p.get("fideId")})
+    return {"players": out}
 
 
 def api_bc_round(q):
@@ -2618,6 +2649,8 @@ def _handler(event, context):
             return resp(200, api_pgn_url(q))
         if path == "/api/bc/tour":
             return resp(200, api_bc_tour(q))
+        if path == "/api/bc/players":
+            return resp(200, api_bc_players(q))
         if path == "/api/bc/round":
             return resp(200, api_bc_round(q))
         if path == "/api/bc/boards":
