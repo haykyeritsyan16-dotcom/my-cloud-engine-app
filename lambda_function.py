@@ -1447,7 +1447,7 @@ def _bc_event(item, section):
     rnd = item.get("round") or {}
     return {"id": tid, "name": tour.get("name", ""), "tier": tour.get("tier"),
             "stars": _tier_stars(tour.get("tier")), "dates": tour.get("dates"),
-            "grp": _bc_group_name(item), "group": section,
+            "grp": _bc_group_name(item), "group": section, "image": tour.get("image", ""),
             "round": {"id": rnd.get("id"), "name": rnd.get("name", ""),
                       "ongoing": bool(rnd.get("ongoing")), "startsAt": rnd.get("startsAt")}}
 
