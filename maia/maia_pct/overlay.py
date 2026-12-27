@@ -35,7 +35,7 @@ def main():
             urllib.request.urlopen("http://127.0.0.1:8765/elo?v=%d" % v, timeout=3).read()
         except Exception:
             pass
-    for v in (1800, 2000, 2200, 2300, 2500, 2800):
+    for v in (2000, 2200, 2300, 2400, 2500, 2600):
         b = tk.Button(bar, text=str(v), width=5, bd=0, bg="#1f3a2d", fg="white", activebackground="#16a34a",
                       activeforeground="white", font=("Segoe UI", 10, "bold"), command=lambda v=v: pick(v))
         b.pack(side="left", padx=2)
