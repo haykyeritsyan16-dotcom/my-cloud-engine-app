@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maia-pct"
+version = "0.1.0"
+description = "Maia-3 as a UCI engine that shows each likely human move with its percentage (in the score column)"
+requires-python = ">=3.10"
+dependencies = [
+  "maia3 @ https://github.com/CSSLab/maia3/archive/refs/heads/main.zip",
+]
+
+[project.scripts]
+maia-pct = "maia_pct.main:main"
+
+[tool.setuptools.packages.find]
+include = ["maia_pct*"]
