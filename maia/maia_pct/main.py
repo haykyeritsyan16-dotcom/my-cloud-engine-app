@@ -8,6 +8,7 @@ Set the level with the UCI option Elo (SelfElo / OppoElo), for example 2500.
 import http.server
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -41,6 +42,7 @@ class LoggedStdin:
 
 PORT = 8765
 STATE = {"moves": [], "other": 0, "turn": "", "elo": 0, "label": "", "n": 0}
+HITS = [0]
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Maia predictor</title><style>
@@ -70,6 +72,7 @@ tick();setInterval(tick,400);
 class PageHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/state"):
+            HITS[0] += 1
             body, ctype = json.dumps(STATE).encode("utf-8"), "application/json"
         else:
             body, ctype = PAGE.encode("utf-8"), "text/html; charset=utf-8"
@@ -91,6 +94,34 @@ def start_page_server():
     except OSError:
         return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=_open_window_if_needed, daemon=True).start()
+
+
+def _open_window_if_needed():
+    """Opens the percentage page in its own small window (Edge/Chrome app mode) unless one is already open
+    and polling (an old window keeps reconnecting when the engine restarts)."""
+    try:
+        time.sleep(1.5)
+        if HITS[0] > 0 or os.environ.get("MAIA_NO_WINDOW"):
+            return
+        url = "http://localhost:%d" % PORT
+        roots = [os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")]
+        paths = []
+        for r in roots:
+            if r:
+                paths.append(os.path.join(r, "Microsoft", "Edge", "Application", "msedge.exe"))
+                paths.append(os.path.join(r, "Google", "Chrome", "Application", "chrome.exe"))
+        for exe in paths:
+            if os.path.exists(exe):
+                subprocess.Popen([exe, "--app=" + url, "--window-size=460,380"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+                log("opened window with " + exe)
+                return
+        import webbrowser
+        webbrowser.open(url)
+        log("opened default browser")
+    except Exception as e:
+        log("window error: %r" % (e,))
 
 
 PRINT_LOCK = threading.Lock()
@@ -120,9 +151,11 @@ class PctEngine(U.Maia3UCIEngine):
     def _lines(self, top_moves, depth, ms, sign=1):
         out = []
         for rank, item in enumerate(top_moves, start=1):
-            pct = sign * int(round(float(item["policy"]) * 100))
-            out.append("info depth %d seldepth %d multipv %d score cp %d nodes %d nps %d time %d pv %s"
-                       % (depth, depth, rank, pct, depth * 1000, 100000, ms, item["move"].uci()))
+            p = int(round(float(item["policy"]) * 100))
+            pct = p * 100          # fallback: 46% -> 46.00 in pawn units
+            w = p * 10             # WDL in permille: win=p, draw=0, loss=rest -> "win probability" = p%
+            out.append("info depth %d seldepth %d multipv %d score cp %d wdl %d 0 %d nodes %d nps %d time %d pv %s"
+                       % (depth, depth, rank, pct, w, 1000 - w, depth * 1000, 100000, ms, item["move"].uci()))
         return out
 
     def _stream(self, top_moves, t0, ev, sign=1):
@@ -164,8 +197,7 @@ class PctEngine(U.Maia3UCIEngine):
         t0 = time.time()
         move, top_moves = self.score_moves()
         ms = max(1, int((time.time() - t0) * 1000))
-        # ChessBase shows scores from White's point of view; flip the sign when Black is to move so the percentage always reads positive
-        sign = -1 if self.board.turn is False else 1
+        sign = 1  # no sign flip: keeps the most likely move first for both colours
         self._publish(top_moves)
         for depth in range(1, 9):
             for out in self._lines(top_moves, depth, ms + depth, sign):
@@ -186,9 +218,9 @@ class PctEngine(U.Maia3UCIEngine):
         self.print_bestmove(move)
 
 
-def main():
+def run(elo=2500):
     user = [a for a in sys.argv[1:]]
-    base = ["--temperature", "0", "--model", "maia3-5m", "--use-uci-history", "--elo", "2500", "--multipv", "3"]
+    base = ["--temperature", "0", "--model", "maia3-5m", "--use-uci-history", "--elo", str(elo), "--multipv", "3"]
     # anything the user passes later overrides the defaults (argparse keeps the last value)
     log("---- start %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
     sys.stdin = LoggedStdin(sys.stdin)
@@ -196,6 +228,10 @@ def main():
     cfg = U.parse_args(base + user)
     U.seed_everything(cfg.seed)
     PctEngine(cfg).run()
+
+
+def main():
+    run(2500)
 
 
 if __name__ == "__main__":
