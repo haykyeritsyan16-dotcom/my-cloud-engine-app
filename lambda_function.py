@@ -2362,6 +2362,9 @@ def _handler(event, context):
                 r["headers"]["Content-Encoding"] = "gzip"
                 return r
             return resp(200, body=PAGE, ctype="text/html; charset=utf-8")
+        if path == "/api/ver":
+            m = re.search(r"App version</span><b>v(\d+)", PAGE)
+            return resp(200, {"v": int(m.group(1)) if m else 0})
         if path == "/sw.js":
             r = resp(200, body=SW_JS, ctype="application/javascript")
             r["headers"]["Cache-Control"] = "no-cache"
@@ -2709,6 +2712,65 @@ def twic_region():
     return twic.REGION
 
 
+_FU = {"etag": None, "t": 0}
+_REPO_API = "https://api.github.com/repos/haykyeritsyan16-dotcom/my-cloud-engine-app/contents/"
+
+
+def _gh_raw(name, etag=None, tmo=10):
+    h = {"Accept": "application/vnd.github.raw", "User-Agent": "mce-selfupdate"}
+    if etag:
+        h["If-None-Match"] = etag
+    return urllib.request.urlopen(urllib.request.Request(_REPO_API + name + "?ref=main", headers=h), timeout=tmo)
+
+
+def _fast_update(su):
+    """v285: new versions arrive in about 20 seconds. GitHub's file cache (5 min) is skipped: we ask the GitHub API for
+    version.json (a 'not changed' answer is free), fetch changed files through the API, check their checksums, and let the
+    normal updater apply them."""
+    now = time.time()
+    if now - _FU["t"] < 4:
+        return
+    _FU["t"] = now
+    try:
+        try:
+            r = _gh_raw("version.json", _FU["etag"])
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                return
+            raise
+        man_bytes = r.read()
+        etag = r.headers.get("ETag")
+        man = json.loads(man_bytes.decode("utf-8"))
+        here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
+        os.makedirs(su.DIR, exist_ok=True)
+        ok = True
+        for name, sha in (man.get("files") or {}).items():
+            if not su.NAME_OK.match(name) or name in su.NEVER:
+                continue
+            if su._st["applied"].get(name) == sha or su._bundled(here, name) == sha:
+                continue
+            saved = su._read_saved(name)
+            if saved is not None and hashlib.sha256(saved).hexdigest() == sha:
+                continue
+            data = _gh_raw(name, None, 25).read()
+            if hashlib.sha256(data).hexdigest() != sha:
+                ok = False
+                print("fast update: checksum differs for", name)
+                continue
+            open(os.path.join(su.DIR, name), "wb").write(data)
+            su._st["bad"].discard((name, sha))
+        if ok:
+            _FU["etag"] = etag
+        orig = su._get
+        su._get = lambda url, tmo=5: man_bytes if "version.json" in url else orig(url, tmo)
+        try:
+            su.maybe(globals(), True)
+        finally:
+            su._get = orig
+    except Exception as e:
+        print("fast update skipped:", repr(e)[:150])
+
+
 _HEAL = {"t": 0, "tries": {}}
 
 
@@ -2746,6 +2808,7 @@ def lambda_handler(event, context):
     try:
         import selfupdate                       # v259: the app updates itself from GitHub (never breaks a request)
         selfupdate.EVERY = 30                   # v273: look every 30 s (was 4 min), so new versions arrive in about 1 minute
+        _fast_update(selfupdate)
         selfupdate.maybe(globals())
         _heal_update(selfupdate)
     except Exception as e:
