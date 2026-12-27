@@ -13,6 +13,14 @@ def main():
     from maia3 import uci as U
     os.makedirs(OUT, exist_ok=True)
     cfg = U.parse_args(["--temperature", "0", "--model", "maia3-5m", "--use-uci-history", "--elo", "2500", "--multipv", "5"])
+    import torch.nn.functional as F
+
+    def rms_norm(x, normalized_shape, weight=None, eps=None):
+        # plain-math version of RMSNorm (the built-in one is not accepted by the ONNX exporter)
+        e = 1.1920929e-07 if eps is None else eps
+        y = x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + e)
+        return y * weight if weight is not None else y
+    F.rms_norm = rms_norm
     eng = U.Maia3UCIEngine(cfg)
     eng.ensure_model_loaded()
     model = eng.model.eval().to("cpu")
