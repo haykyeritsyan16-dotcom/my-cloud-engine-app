@@ -1587,6 +1587,25 @@ def api_bc_players(q):
     return {"players": out}
 
 
+def api_bc_player(q):
+    """One player in a broadcast: score, rank, performance and every game (opponent, colour, points)."""
+    tid = q.get("id", "")
+    fid = q.get("fide", "")
+    if not ID_OK.match(tid) or not re.match(r"^\d{1,10}$", fid):
+        raise UserError("Bad player id.")
+    d = json.loads(web_get(LICHESS + "/broadcast/" + tid + "/players/" + fid, 60))
+    perf = next(iter((d.get("performances") or {}).values()), None) or {}
+    games = []
+    for g in d.get("games") or []:
+        o = g.get("opponent") or {}
+        games.append({"round": g.get("round"), "id": g.get("id"), "color": g.get("color"), "points": g.get("points"),
+                      "diff": g.get("ratingDiff"), "opp": {"name": o.get("name", "?"), "title": o.get("title", ""),
+                      "rating": o.get("rating"), "fed": o.get("fed", ""), "fide": o.get("fideId")}})
+    return {"name": d.get("name", ""), "title": d.get("title", ""), "rating": d.get("rating"), "fed": d.get("fed", ""),
+            "played": d.get("played"), "score": d.get("score"), "rank": d.get("rank"), "perf": perf.get("rating"),
+            "games": games}
+
+
 def api_bc_round(q):
     rid = q.get("id", "")
     if not ID_OK.match(rid):
@@ -2651,6 +2670,8 @@ def _handler(event, context):
             return resp(200, api_bc_tour(q))
         if path == "/api/bc/players":
             return resp(200, api_bc_players(q))
+        if path == "/api/bc/player":
+            return resp(200, api_bc_player(q))
         if path == "/api/bc/round":
             return resp(200, api_bc_round(q))
         if path == "/api/bc/boards":
