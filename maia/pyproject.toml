@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "maia-pct"
-version = "0.8.0"
+version = "0.9.0"
 description = "Maia-3 as a UCI engine that shows each likely human move with its percentage (in the score column)"
 requires-python = ">=3.10"
 dependencies = [

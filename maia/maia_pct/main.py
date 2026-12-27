@@ -43,6 +43,9 @@ class LoggedStdin:
 PORT = 8765
 STATE = {"moves": [], "other": 0, "turn": "", "elo": 0, "label": "", "n": 0}
 HITS = [0]
+ENGINE = [None]
+ELO_FILE = os.path.join(os.path.expanduser("~"), "maia_pct_elo.txt")
+ELO_LOCK = threading.Lock()
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Maia predictor</title><style>
@@ -71,7 +74,15 @@ tick();setInterval(tick,400);
 
 class PageHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith("/state"):
+        if self.path.startswith("/elo"):
+            try:
+                v = int(self.path.split("v=")[1].split("&")[0])
+                if 100 <= v <= 3500 and ENGINE[0] is not None:
+                    ENGINE[0].set_elo(v)
+            except Exception as e:
+                log("elo error: %r" % (e,))
+            body, ctype = json.dumps(STATE).encode("utf-8"), "application/json"
+        elif self.path.startswith("/state"):
             HITS[0] += 1
             body, ctype = json.dumps(STATE).encode("utf-8"), "application/json"
         else:
@@ -193,6 +204,34 @@ class PctEngine(U.Maia3UCIEngine):
         except Exception as e:
             log("publish error: %r" % (e,))
 
+    def set_elo(self, v):
+        """Called from the small window: change the rating now and refresh the current position."""
+        with ELO_LOCK:
+            self.self_elo = int(v)
+            self.oppo_elo = int(v)
+            STATE["elo"] = int(v)
+            try:
+                with open(ELO_FILE, "w") as f:
+                    f.write(str(int(v)))
+            except Exception:
+                pass
+            try:
+                if self.board is None or self.board.is_game_over():
+                    return
+                streaming = self._thread is not None and self._thread.is_alive()
+                move, top_moves = self.score_moves()
+                if not top_moves:
+                    return
+                self._publish(top_moves)
+                if streaming:
+                    self._stop_stream()
+                    self.pending_bestmove = move
+                    self._ev = threading.Event()
+                    self._thread = threading.Thread(target=self._stream, args=(top_moves, time.time(), self._ev, 1), daemon=True)
+                    self._thread.start()
+            except Exception as e:
+                log("set_elo error: %r" % (e,))
+
     def cmd_position(self, line):
         self._stop_stream()
         super().cmd_position(line)
@@ -230,6 +269,12 @@ class PctEngine(U.Maia3UCIEngine):
 
 def run(elo=2500):
     user = [a for a in sys.argv[1:]]
+    try:
+        saved = int(open(ELO_FILE).read().strip())
+        if 100 <= saved <= 3500:
+            elo = saved
+    except Exception:
+        pass
     base = ["--temperature", "0", "--model", "maia3-5m", "--use-uci-history", "--elo", str(elo), "--multipv", "3"]
     # anything the user passes later overrides the defaults (argparse keeps the last value)
     log("---- start %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -237,7 +282,9 @@ def run(elo=2500):
     start_page_server()
     cfg = U.parse_args(base + user)
     U.seed_everything(cfg.seed)
-    PctEngine(cfg).run()
+    eng = PctEngine(cfg)
+    ENGINE[0] = eng
+    eng.run()
 
 
 def main():

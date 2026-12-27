@@ -26,6 +26,20 @@ def main():
     body = tk.Label(root, text="waiting...", bg="#0d1f17", fg="white", font=("Consolas", 18, "bold"),
                     justify="left", anchor="w", padx=12, pady=8)
     body.pack(fill="both")
+    bar = tk.Frame(root, bg="#0d1f17")
+    bar.pack(fill="x", padx=8, pady=(0, 8))
+    btns = {}
+
+    def pick(v):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8765/elo?v=%d" % v, timeout=3).read()
+        except Exception:
+            pass
+    for v in (1800, 2000, 2200, 2300, 2500, 2800):
+        b = tk.Button(bar, text=str(v), width=5, bd=0, bg="#1f3a2d", fg="white", activebackground="#16a34a",
+                      activeforeground="white", font=("Segoe UI", 10, "bold"), command=lambda v=v: pick(v))
+        b.pack(side="left", padx=2)
+        btns[v] = b
     drag = {}
 
     def down(e):
@@ -46,6 +60,8 @@ def main():
             fails[0] = 0
             if s != last[0]:
                 last[0] = s
+                for v, b in btns.items():
+                    b.config(bg="#16a34a" if v == s.get("elo") else "#1f3a2d")
                 if s.get("moves"):
                     head.config(text="MAIA  Elo %s  -  %s" % (s.get("elo", ""), s.get("label", "")))
                     body.config(text="\n".join("%-9s %3d%%" % (m["san"], m["pct"]) for m in s["moves"]))
