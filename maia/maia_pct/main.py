@@ -5,6 +5,8 @@ model's own probability in the score column. Score 0.71 (cp 71) means "71% of pl
 this Elo would choose this move". It is NOT an engine evaluation.
 Set the level with the UCI option Elo (SelfElo / OppoElo), for example 2500.
 """
+import http.server
+import json
 import os
 import sys
 import threading
@@ -34,6 +36,61 @@ class LoggedStdin:
         for raw in self.src:
             log("<< " + raw.strip())
             yield raw
+
+
+
+PORT = 8765
+STATE = {"moves": [], "other": 0, "turn": "", "elo": 0, "label": "", "n": 0}
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Maia predictor</title><style>
+body{margin:0;background:#0b1d14;color:#e8fff1;font-family:Segoe UI,Arial,sans-serif}
+.top{background:#12a150;padding:10px 16px;font-weight:700;letter-spacing:.06em;display:flex;justify-content:space-between}
+.sub{padding:10px 16px;color:#9fd8b6;font-size:15px}
+.row{display:flex;align-items:center;margin:8px 16px;gap:12px}
+.mv{width:120px;font-size:26px;font-weight:700}
+.bar{flex:1;background:#173a28;border-radius:6px;height:30px;overflow:hidden}
+.fill{height:100%;background:#3ddc84;transition:width .3s}
+.pct{width:70px;text-align:right;font-size:26px;font-weight:700}
+.row:first-of-type .fill{background:#7dffb0}
+.other{margin:14px 16px;color:#7fae94;font-size:16px}
+</style></head><body>
+<div class="top"><span>MAIA PREDICTOR</span><span id="elo"></span></div>
+<div class="sub" id="label">Waiting for ChessBase...</div><div id="rows"></div><div class="other" id="other"></div>
+<script>
+async function tick(){try{const r=await fetch("/state?"+Date.now());const s=await r.json();
+document.getElementById("elo").textContent=s.elo?("Elo "+s.elo):"";
+document.getElementById("label").textContent=s.label||"Waiting for ChessBase...";
+document.getElementById("rows").innerHTML=s.moves.map(m=>'<div class="row"><div class="mv">'+m.san+'</div><div class="bar"><div class="fill" style="width:'+m.pct+'%"></div></div><div class="pct">'+m.pct+'%</div></div>').join("");
+document.getElementById("other").textContent=s.moves.length&&s.other>0?("All other moves: "+s.other+"%"):"";}catch(e){}}
+tick();setInterval(tick,400);
+</script></body></html>"""
+
+
+class PageHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/state"):
+            body, ctype = json.dumps(STATE).encode("utf-8"), "application/json"
+        else:
+            body, ctype = PAGE.encode("utf-8"), "text/html; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def start_page_server():
+    """Shows the percentages in a browser page: http://localhost:8765 (this computer only)."""
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), PageHandler)
+    except OSError:
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
 PRINT_LOCK = threading.Lock()
@@ -76,6 +133,23 @@ class PctEngine(U.Maia3UCIEngine):
                 emit(out)
             depth += 1
 
+    def _publish(self, top_moves):
+        try:
+            b = self.board
+            white = b.turn is True
+            prefix = "%d." % b.fullmove_number if white else "%d..." % b.fullmove_number
+            moves = [{"san": prefix + b.san(i["move"]), "pct": int(round(float(i["policy"]) * 100))} for i in top_moves]
+            STATE.update({
+                "moves": moves,
+                "other": max(0, 100 - sum(m["pct"] for m in moves)),
+                "turn": "white" if white else "black",
+                "elo": int(self.self_elo),
+                "label": ("White" if white else "Black") + " to move",
+                "n": STATE.get("n", 0) + 1,
+            })
+        except Exception as e:
+            log("publish error: %r" % (e,))
+
     def cmd_position(self, line):
         self._stop_stream()
         super().cmd_position(line)
@@ -92,6 +166,7 @@ class PctEngine(U.Maia3UCIEngine):
         ms = max(1, int((time.time() - t0) * 1000))
         # ChessBase shows scores from White's point of view; flip the sign when Black is to move so the percentage always reads positive
         sign = -1 if self.board.turn is False else 1
+        self._publish(top_moves)
         for depth in range(1, 9):
             for out in self._lines(top_moves, depth, ms + depth, sign):
                 emit(out)
@@ -117,6 +192,7 @@ def main():
     # anything the user passes later overrides the defaults (argparse keeps the last value)
     log("---- start %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
     sys.stdin = LoggedStdin(sys.stdin)
+    start_page_server()
     cfg = U.parse_args(base + user)
     U.seed_everything(cfg.seed)
     PctEngine(cfg).run()
