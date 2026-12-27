@@ -105,6 +105,16 @@ def _open_window_if_needed():
         if HITS[0] > 0 or os.environ.get("MAIA_NO_WINDOW"):
             return
         url = "http://localhost:%d" % PORT
+        try:   # preferred: small always-on-top window with only move + percent
+            kw = {}
+            if os.name == "nt":
+                kw["creationflags"] = 0x08000000   # no black console window
+            subprocess.Popen([sys.executable, "-m", "maia_pct.overlay"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, **kw)
+            log("started overlay")
+            return
+        except Exception as e:
+            log("overlay error: %r" % (e,))
         roots = [os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", ""), os.environ.get("LOCALAPPDATA", "")]
         paths = []
         for r in roots:
