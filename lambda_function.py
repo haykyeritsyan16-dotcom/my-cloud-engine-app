@@ -2709,11 +2709,45 @@ def twic_region():
     return twic.REGION
 
 
+_HEAL = {"t": 0, "tries": {}}
+
+
+def _heal_update(su):
+    """v283: GitHub's cache can briefly disagree with version.json. The updater then marks the file 'bad' and keeps the old page
+    for good. Here we fetch such a file through the GitHub API (no cache), and if it matches its checksum we let the updater use it."""
+    bad = list(su._st.get("bad") or [])
+    now = time.time()
+    if not bad or now - _HEAL["t"] < 20:
+        return
+    _HEAL["t"] = now
+    fixed = False
+    for name, sha in bad:
+        k = (name, sha)
+        if _HEAL["tries"].get(k, 0) >= 4 or not re.match(r"^[A-Za-z0-9_]+\.(py|html)$", name):
+            continue
+        _HEAL["tries"][k] = _HEAL["tries"].get(k, 0) + 1
+        try:
+            req = urllib.request.Request(
+                "https://api.github.com/repos/haykyeritsyan16-dotcom/my-cloud-engine-app/contents/%s?ref=main" % name,
+                headers={"Accept": "application/vnd.github.raw", "User-Agent": "mce-selfupdate"})
+            data = urllib.request.urlopen(req, timeout=15).read()
+            if hashlib.sha256(data).hexdigest() == sha:
+                os.makedirs(su.DIR, exist_ok=True)
+                open(os.path.join(su.DIR, name), "wb").write(data)
+                su._st["bad"].discard(k)
+                fixed = True
+        except Exception as e:
+            print("heal failed", name, repr(e)[:120])
+    if fixed:
+        su.maybe(globals(), True)
+
+
 def lambda_handler(event, context):
     try:
         import selfupdate                       # v259: the app updates itself from GitHub (never breaks a request)
         selfupdate.EVERY = 30                   # v273: look every 30 s (was 4 min), so new versions arrive in about 1 minute
         selfupdate.maybe(globals())
+        _heal_update(selfupdate)
     except Exception as e:
         print("selfupdate skipped:", repr(e)[:150])
     r = _handler(event, context)
