@@ -1112,7 +1112,22 @@ def verda_rows():
             return [{"key": "vmax", "name": "VERDA 360", "speed": "~290 MN/s", "limit": verda_max_price(), "count": 1, "now": None,
                      "good": True, "good_cap": verda_max_price(), "status": "maybe", "price": 1.73, "place": "Verda Cloud",
                      "region": "verda", "score": 5}]
-    return _vrow["v"] or []
+    out = []
+    for r in (_vrow["v"] or []):
+        r = dict(r)
+        try:
+            lo, hi, _m = verda.TIERS[r["key"]]
+            av = verda.availability(True), verda.availability(False)
+            if av[0] is None and av[1] is None:
+                pass                                  # Verda did not answer: stay "maybe" (tap to try)
+            elif verda.offers(verda_max_price(), lo, hi):
+                r["status"] = "free"
+            else:
+                r["status"] = "busy"
+        except Exception as e:
+            print("verda status:", repr(e)[:100])
+        out.append(r)
+    return out
 
 
 def verda_max_price():
