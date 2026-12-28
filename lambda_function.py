@@ -2376,7 +2376,7 @@ def _handler(event, context):
             return resp(200, body=PAGE, ctype="text/html; charset=utf-8")
         if path == "/api/ver":
             m = re.search(r"App version</span><b>v(\d+)", PAGE)
-            return resp(200, {"v": int(m.group(1)) if m else 0, "fu": _FU.get("err"), "sha": (_FU.get("etag") or "")[:7]})
+            return resp(200, {"v": int(m.group(1)) if m else 0, "fu": __import__("selfupdate")._st.get("fu_err"), "sha": (__import__("selfupdate")._st.get("fu_etag") or "")[:7], "tried": (__import__("selfupdate")._st.get("fu_tried") or "")[:7]})
         if path == "/sw.js":
             r = resp(200, body=SW_JS, ctype="application/javascript")
             r["headers"]["Cache-Control"] = "no-cache"
@@ -2742,7 +2742,7 @@ def _head_sha():
     """v289: newest commit id of main, read from github.com itself (no API limit, no file cache)."""
     r = urllib.request.urlopen(urllib.request.Request(
         "https://github.com/haykyeritsyan16-dotcom/my-cloud-engine-app.git/info/refs?service=git-upload-pack",
-        headers={"User-Agent": "git/2.40"}), timeout=8).read().decode("latin-1")
+        headers={"User-Agent": "git/2.40"}), timeout=4).read().decode("latin-1")
     m = re.search(r"([0-9a-f]{40}) refs/heads/main", r)
     if not m:
         raise ValueError("no main in refs")
@@ -2764,21 +2764,22 @@ def _fast_update(su):
     version.json (a 'not changed' answer is free), fetch changed files through the API, check their checksums, and let the
     normal updater apply them."""
     now = time.time()
-    if now - _FU["t"] < 4:
+    if now - su._st.get("fu_t", 0) < 15:                    # v290: at most one check per 15 s, so normal requests stay fast
         return
-    _FU["t"] = now
+    su._st["fu_t"] = now
     try:
         try:
             ref = _head_sha()
         except Exception as e:
             ref = None
             print("head sha failed", repr(e)[:80])
-        if ref and ref == _FU["etag"]:
-            return
+        if ref and (ref == su._st.get("fu_etag") or (ref == su._st.get("fu_tried") and now - su._st.get("fu_tt", 0) < 120)):
+            return                              # already handled this version (or tried it lately): do nothing
+        su._st["fu_tried"], su._st["fu_tt"] = ref, now
         try:
             man_bytes = _get_at("version.json", ref, 10)
         except urllib.error.HTTPError as e:
-            _FU["err"] = "manifest %s" % e.code
+            su._st["fu_err"] = "manifest %s" % e.code
             raise
         etag = ref
         man = json.loads(man_bytes.decode("utf-8"))
@@ -2801,7 +2802,7 @@ def _fast_update(su):
             open(os.path.join(su.DIR, name), "wb").write(data)
             su._st["bad"].discard((name, sha))
         if ok:
-            _FU["etag"] = etag
+            su._st["fu_etag"] = etag
         orig = su._get
         su._get = lambda url, tmo=5: man_bytes if "version.json" in url else orig(url, tmo)
         try:
@@ -2809,7 +2810,7 @@ def _fast_update(su):
         finally:
             su._get = orig
     except Exception as e:
-        _FU["err"] = repr(e)[:120]
+        su._st["fu_err"] = repr(e)[:120]
         print("fast update skipped:", repr(e)[:150])
 
 
