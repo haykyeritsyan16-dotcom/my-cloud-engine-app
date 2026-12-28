@@ -409,6 +409,10 @@ def _tags(d):
     return [{"key": k, "value": str(v)} for k, v in d.items()]
 
 
+# the public half of the key pair of your laptop app (a public key is not a secret). Verda wants at least one key on a server.
+PUB_DEFAULT = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlKl7N6oSOcOAYylNJpjnxz2jTP8zTYWe2PMKQpG7AA mycloudengine"
+
+
 def ensure_ssh_key(pub, name="mce-laptop"):
     """Make sure this public key is registered on Verda; returns its id."""
     pub = pub.strip()

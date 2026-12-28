@@ -1099,7 +1099,14 @@ def start_verda(hours, idle_min, key="vmax"):
     token = secrets.token_hex(16)
     try:
         lo, hi, _m = verda.TIERS[key]
-        r = verda.start(hours, idle_min, token, verda_max_price(), TAG, min_vcpu=lo, max_vcpu=hi, size=key)
+        ids = []
+        try:
+            kid = verda.ensure_ssh_key(verda.PUB_DEFAULT, "mce-laptop")
+            if kid:
+                ids = [str(kid)]
+        except Exception as e:
+            print("verda ssh key:", repr(e)[:120])
+        r = verda.start(hours, idle_min, token, verda_max_price(), TAG, min_vcpu=lo, max_vcpu=hi, size=key, ssh_key_ids=ids)
     except verda.VerdaError as e:
         if e.status == 429:
             raise UserError("BUSY:Verda is still starting another server. Try again in a minute.")
