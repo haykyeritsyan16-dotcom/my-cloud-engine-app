@@ -220,6 +220,26 @@ def servers_in(reg):
 
 
 _verda_sweep = [0]
+_vps = {"v": None, "t": 0}
+
+
+def _verda_pending_stop(set_to):
+    """STOP pressed while Verda is still creating the server (it refuses to cancel then): remember it
+    in S3 and delete the server as soon as it is ready."""
+    key = "cfg/verda_stop.json"
+    try:
+        b = twic.bucket(_CTX.get("c"))
+        if set_to is None:
+            if time.time() - _vps["t"] > 15:
+                _vps["v"] = bool((twic.get_json(b, key, {}) or {}).get("p"))
+                _vps["t"] = time.time()
+            return _vps["v"]
+        twic.put_json(b, key, {"p": bool(set_to)})
+        _vps["v"], _vps["t"] = bool(set_to), time.time()
+        return bool(set_to)
+    except Exception as e:
+        print("verda pending stop:", repr(e)[:100])
+        return bool(_vps["v"]) if set_to is None else False
 
 
 def verda_found():
@@ -234,7 +254,18 @@ def verda_found():
                 verda.sweep(TAG)                 # safety: delete servers that outlived their time
             except Exception:
                 pass
-        return [("verda", verda.as_inst(v)) for v in verda.list_servers()]
+        lst = verda.list_servers()
+        if lst and _verda_pending_stop(None):
+            ok = True
+            for v in lst:
+                try:
+                    verda.delete(str(v.get("id")))
+                except Exception:
+                    ok = False
+            if ok:
+                _verda_pending_stop(False)
+                lst = []
+        return [("verda", verda.as_inst(v)) for v in lst]
     except Exception as e:
         print("verda list failed:", repr(e)[:150])
         return []
@@ -1127,7 +1158,14 @@ def api_stop(_body):
     for reg, inst in found:
         if reg == "verda":
             import verda
-            verda.delete(inst["InstanceId"].split(":", 1)[1])
+            try:
+                verda.delete(inst["InstanceId"].split(":", 1)[1])
+            except verda.VerdaError as e:
+                if "provision" in str(e.msg).lower() or "discontinue" in str(e.msg).lower():
+                    _verda_pending_stop(True)
+                    stopped.append({"id": inst["InstanceId"], "place": place(reg), "later": True})
+                    continue
+                raise
             _server_cache.pop(inst["InstanceId"], None)
             stopped.append({"id": inst["InstanceId"], "place": place(reg)})
             continue
