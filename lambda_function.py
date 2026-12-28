@@ -571,7 +571,7 @@ def api_prices(q):
     except Exception as e:
         print("menu timer not made:", repr(e)[:150])
     b = speedmenu.adjust_board(raw, cap_events())
-    levels = [{k: v for k, v in r.items() if k != "offers"} for r in b["levels"]]
+    levels = [{k: v for k, v in r.items() if k != "offers"} for r in b["levels"] if r.get("key") not in ("double", "pair")]
     try:
         import pricehist
         pricehist.annotate(levels, pricehist._load(_bk()))
