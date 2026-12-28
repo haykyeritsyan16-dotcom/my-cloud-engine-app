@@ -76,19 +76,31 @@ _server_cache = {}  # instance id -> (ip, token, time)
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = open(os.path.join(HERE, "phone_page.html"), encoding="utf-8").read()
 SW_JS = """
-// My Cloud Engine: open instantly. Shows the saved page first, updates it in the background.
-const C = "mce-page";
+// My Cloud Engine v289: always ask the server first (it updates itself in about 2 seconds), use the saved page only when offline.
+const C = "mce-page3";
 self.addEventListener("install", e => self.skipWaiting());
-self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
+self.addEventListener("activate", e => e.waitUntil((async () => {
+  for (const k of await caches.keys()) { if (k !== C) await caches.delete(k); }
+  await self.clients.claim();
+  for (const w of await self.clients.matchAll({type: "window"})) { try { await w.navigate(w.url); } catch (x) {} }
+})()));
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin) return;
   if (u.pathname !== "/" && u.pathname !== "/icon.png" && u.pathname !== "/manifest.json") return;
-  e.respondWith(caches.open(C).then(async c => {
-    const hit = await c.match(u.pathname);
-    const net = fetch(e.request).then(r => { if (r.ok) c.put(u.pathname, r.clone()); return r; }).catch(() => hit);
-    return hit || net;
-  }));
+  e.respondWith((async () => {
+    const c = await caches.open(C);
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch(e.request, {cache: "no-store", signal: ctl.signal}); clearTimeout(t);
+      if (r.ok) c.put(u.pathname, r.clone());
+      return r;
+    } catch (x) {
+      const hit = await c.match(u.pathname);
+      if (hit) return hit;
+      throw x;
+    }
+  })());
 });
 """
 PAGE_GZ = base64.b64encode(gzip.compress(PAGE.encode("utf-8"), 9)).decode()
