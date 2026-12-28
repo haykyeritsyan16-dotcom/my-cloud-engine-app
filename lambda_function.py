@@ -2364,7 +2364,7 @@ def _handler(event, context):
             return resp(200, body=PAGE, ctype="text/html; charset=utf-8")
         if path == "/api/ver":
             m = re.search(r"App version</span><b>v(\d+)", PAGE)
-            return resp(200, {"v": int(m.group(1)) if m else 0})
+            return resp(200, {"v": int(m.group(1)) if m else 0, "fu": _FU.get("err"), "sha": (_FU.get("etag") or "")[:7]})
         if path == "/sw.js":
             r = resp(200, body=SW_JS, ctype="application/javascript")
             r["headers"]["Cache-Control"] = "no-cache"
@@ -2723,6 +2723,30 @@ def _gh_raw(name, etag=None, tmo=10):
     return urllib.request.urlopen(urllib.request.Request(_REPO_API + name + "?ref=main", headers=h), timeout=tmo)
 
 
+_RAW = "https://raw.githubusercontent.com/haykyeritsyan16-dotcom/my-cloud-engine-app/"
+
+
+def _head_sha():
+    """v289: newest commit id of main, read from github.com itself (no API limit, no file cache)."""
+    r = urllib.request.urlopen(urllib.request.Request(
+        "https://github.com/haykyeritsyan16-dotcom/my-cloud-engine-app.git/info/refs?service=git-upload-pack",
+        headers={"User-Agent": "git/2.40"}), timeout=8).read().decode("latin-1")
+    m = re.search(r"([0-9a-f]{40}) refs/heads/main", r)
+    if not m:
+        raise ValueError("no main in refs")
+    return m.group(1)
+
+
+def _get_at(name, ref, tmo=15):
+    """File at one exact commit: that address was never cached before, so it is always fresh. Falls back to the API."""
+    if ref:
+        try:
+            return urllib.request.urlopen(urllib.request.Request(_RAW + ref + "/" + name, headers={"User-Agent": "mce-selfupdate"}), timeout=tmo).read()
+        except Exception as e:
+            print("raw@sha failed", name, repr(e)[:80])
+    return _gh_raw(name, None, tmo).read()
+
+
 def _fast_update(su):
     """v285: new versions arrive in about 20 seconds. GitHub's file cache (5 min) is skipped: we ask the GitHub API for
     version.json (a 'not changed' answer is free), fetch changed files through the API, check their checksums, and let the
@@ -2733,13 +2757,18 @@ def _fast_update(su):
     _FU["t"] = now
     try:
         try:
-            r = _gh_raw("version.json", _FU["etag"])
+            ref = _head_sha()
+        except Exception as e:
+            ref = None
+            print("head sha failed", repr(e)[:80])
+        if ref and ref == _FU["etag"]:
+            return
+        try:
+            man_bytes = _get_at("version.json", ref, 10)
         except urllib.error.HTTPError as e:
-            if e.code == 304:
-                return
+            _FU["err"] = "manifest %s" % e.code
             raise
-        man_bytes = r.read()
-        etag = r.headers.get("ETag")
+        etag = ref
         man = json.loads(man_bytes.decode("utf-8"))
         here = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
         os.makedirs(su.DIR, exist_ok=True)
@@ -2752,7 +2781,7 @@ def _fast_update(su):
             saved = su._read_saved(name)
             if saved is not None and hashlib.sha256(saved).hexdigest() == sha:
                 continue
-            data = _gh_raw(name, None, 25).read()
+            data = _get_at(name, ref, 25)
             if hashlib.sha256(data).hexdigest() != sha:
                 ok = False
                 print("fast update: checksum differs for", name)
@@ -2768,6 +2797,7 @@ def _fast_update(su):
         finally:
             su._get = orig
     except Exception as e:
+        _FU["err"] = repr(e)[:120]
         print("fast update skipped:", repr(e)[:150])
 
 
