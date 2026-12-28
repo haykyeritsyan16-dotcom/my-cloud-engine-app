@@ -93,6 +93,14 @@ self.addEventListener("fetch", e => {
     try {
       const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
       const r = await fetch(e.request, {cache: "no-store", signal: ctl.signal}); clearTimeout(t);
+      if (r.ok && u.pathname === "/") {
+        // never go back to an older app: if the server answers with an older version than the saved one, keep the saved one
+        const V = /App version<\/span><b>v(\d+)/;
+        const nv = +((V.exec(await r.clone().text()) || [])[1] || 0);
+        const hit = await c.match("/");
+        const ov = hit ? +((V.exec(await hit.clone().text()) || [])[1] || 0) : 0;
+        if (hit && ov > nv) return hit;
+      }
       if (r.ok) c.put(u.pathname, r.clone());
       return r;
     } catch (x) {
