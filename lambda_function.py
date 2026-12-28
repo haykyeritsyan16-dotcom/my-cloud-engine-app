@@ -2235,8 +2235,32 @@ def sync_left(context, most=24.0):
 _CTX = {}
 
 
+def _pre_update(event, context):
+    """v294: this runs on EVERY request, also in containers started from the old v259 files. (The old lambda_handler is kept
+    by AWS as it was at start-up, so update code placed in lambda_handler never ran there; _handler is looked up fresh.)"""
+    try:
+        if isinstance(event, dict) and (event.get("mce_morning") or event.get("mce_part") or event.get("mce_acc")):
+            return
+        import selfupdate
+        selfupdate.EVERY = 30
+        _fast_update(selfupdate)
+        _heal_update(selfupdate)
+    except Exception as e:
+        print("pre-update skipped:", repr(e)[:150])
+
+
 def _handler(event, context):
+    _pre_update(event, context)
+    return _handler_real(event, context)
+
+
+def _handler_real(event, context):
     _CTX["c"] = context
+    try:
+        import verda as _vd0
+        _vd0.CTX[0] = context
+    except Exception:
+        pass
     if isinstance(event, dict) and event.get("mce_morning"):
         import alerts
         try:
