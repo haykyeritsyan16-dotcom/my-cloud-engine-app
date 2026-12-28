@@ -2382,6 +2382,35 @@ def _handler(event, context):
                 r["headers"]["Content-Encoding"] = "gzip"
                 return r
             return resp(200, body=PAGE, ctype="text/html; charset=utf-8")
+        if path == "/api/ver" and q.get("diag"):
+            out = {"v": 0, "ctx": context is not None}
+            try:
+                import verda as _v, twic as _t, urllib.request as _u, urllib.error as _ue
+                _v.CTX[0] = context
+                b = _t.bucket(context)
+                out["bucket"] = b
+                try:
+                    _t.put_json(b, "cfg/_probe.json", {"t": int(time.time())})
+                    out["s3_write"] = "ok"
+                    out["s3_read"] = "ok" if _t.get_json(b, "cfg/_probe.json", None) else "empty"
+                except Exception as e:
+                    out["s3"] = repr(e)[:160]
+                try:
+                    d = _t.get_json(b, "cfg/verda.json", None)
+                    out["keys_file"] = "exists" if d else "missing"
+                except Exception as e:
+                    out["keys_file"] = repr(e)[:120]
+                out["configured"] = bool(_v.configured())
+                try:
+                    _u.urlopen(_u.Request("https://api.verda.com/v1/", headers={"User-Agent": "mce"}), timeout=6)
+                    out["verda_http"] = 200
+                except _ue.HTTPError as e:
+                    out["verda_http"] = e.code
+                except Exception as e:
+                    out["verda_http"] = repr(e)[:100]
+            except Exception as e:
+                out["error"] = repr(e)[:200]
+            return resp(200, out)
         if path == "/api/ver":
             m = re.search(r"App version</span><b>v(\d+)", PAGE)
             return resp(200, {"v": int(m.group(1)) if m else 0, "fu": __import__("selfupdate")._st.get("fu_err"), "sha": (__import__("selfupdate")._st.get("fu_etag") or "")[:7], "tried": (__import__("selfupdate")._st.get("fu_tried") or "")[:7]})
