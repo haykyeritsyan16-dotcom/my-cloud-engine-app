@@ -28,7 +28,44 @@ def creds():
             return lines[0], lines[1]
     except Exception:
         pass
-    return None
+    return _bucket_creds()
+
+
+CTX = [None]                    # the Lambda context of the running request (set by the handler)
+_bk = {"t": 0, "v": None}
+BK_KEY = "cfg/verda.json"
+
+
+def _bucket_creds(force=False):
+    """v292: keys saved from the phone app live in the app's private bucket (never in the page, never in GitHub)."""
+    if CTX[0] is None:
+        return None
+    if not force and time.time() - _bk["t"] < (300 if _bk["v"] else 20):
+        return _bk["v"]
+    _bk["t"] = time.time()
+    try:
+        import twic
+        d = twic.get_json(twic.bucket(CTX[0]), BK_KEY, None) or {}
+        _bk["v"] = (str(d["id"]).strip(), str(d["secret"]).strip()) if d.get("id") and d.get("secret") else None
+    except Exception as e:
+        print("verda bucket keys:", repr(e)[:100])
+    return _bk["v"]
+
+
+def save_keys(cid, csec, context):
+    """Check the pair with Verda first, then keep it in the private bucket."""
+    import twic
+    cid, csec = str(cid or "").strip(), str(csec or "").strip()
+    if len(cid) < 8 or len(csec) < 8:
+        raise VerdaError(0, "Both fields are needed (client id and secret).")
+    r = _http("POST", "/oauth2/token", {"grant_type": "client_credentials", "client_id": cid, "client_secret": csec})
+    if not isinstance(r, dict) or not r.get("access_token"):
+        raise VerdaError(0, "Verda did not accept these keys.")
+    twic.put_json(twic.bucket(context), BK_KEY, {"id": cid, "secret": csec})
+    _bk["v"] = (cid, csec)
+    _bk["t"] = time.time()
+    _tok["v"] = None
+    return True
 
 
 def configured():

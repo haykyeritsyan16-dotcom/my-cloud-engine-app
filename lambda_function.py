@@ -95,7 +95,7 @@ self.addEventListener("fetch", e => {
       const r = await fetch(e.request, {cache: "no-store", signal: ctl.signal}); clearTimeout(t);
       if (r.ok && u.pathname === "/") {
         // never go back to an older app: if the server answers with an older version than the saved one, keep the saved one
-        const V = /App version<\/span><b>v(\d+)/;
+        const V = /App version<\\/span><b>v(\\d+)/;
         const nv = +((V.exec(await r.clone().text()) || [])[1] || 0);
         const hit = await c.match("/");
         const ov = hit ? +((V.exec(await hit.clone().text()) || [])[1] || 0) : 0;
@@ -2506,6 +2506,14 @@ def _handler(event, context):
         if path == "/api/big/status":
             import bigimport
             return resp(200, bigimport.status(context, kick=True, ctx=context))
+        if path == "/api/verda/keys":
+            import verda
+            if method == "POST":
+                try:
+                    verda.save_keys(body.get("id"), body.get("secret"), context)
+                except verda.VerdaError as e:
+                    raise UserError("Verda: " + str(e))
+            return resp(200, {"set": bool(verda.configured())})
         if path == "/api/opp/online":
             import online
             try:
@@ -2864,6 +2872,11 @@ def lambda_handler(event, context):
         _heal_update(selfupdate)
     except Exception as e:
         print("selfupdate skipped:", repr(e)[:150])
+    try:
+        import verda as _vd
+        _vd.CTX[0] = context
+    except Exception:
+        pass
     r = _handler(event, context)
     try:
         hdr = {k.lower(): v for k, v in ((event or {}).get("headers") or {}).items()} if isinstance(event, dict) else {}
